@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 
 import { decodeUpload } from "../../../src/lib/images/decode";
+import { MAX_INPUT_PIXELS } from "../../../src/lib/images/open";
 
 const FIXTURES_DIR = path.join(__dirname, "../../fixtures");
 
@@ -12,13 +14,18 @@ function fixture(name: string): Buffer {
 }
 
 describe("decodeUpload", () => {
-  it.each(["upright.jpg", "photo.png", "photo.webp"])(
-    "accepts %s",
-    async (name) => {
-      const result = await decodeUpload(fixture(name));
-      expect(result.ok).toBe(true);
-    },
-  );
+  // The asserted `format` matters: for PNG and WebP it comes from
+  // `sniffFormat`'s magic-byte inspection rather than from sharp, so without
+  // it a sniffer that labelled every upload `jpeg` would keep this green.
+  it.each([
+    ["upright.jpg", "jpeg"],
+    ["photo.png", "png"],
+    ["photo.webp", "webp"],
+  ])("accepts %s", async (name, expected) => {
+    const result = await decodeUpload(fixture(name));
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.value.format).toBe(expected);
+  });
 
   // Review Focus 1: a real HEIC from an iPhone must come out as a jpeg,
   // since nothing downstream renders HEIC. See the report for how this
@@ -62,5 +69,63 @@ describe("decodeUpload", () => {
     const result = await decodeUpload(Buffer.alloc(0));
     expect(result.ok).toBe(false);
     expect(!result.ok && result.error).toBe("unsupported_format");
+  });
+
+  // AVIF is not an accepted format (NFR-3.4), so it is refused either way —
+  // what this pins down is the *code*, which Task 16 turns into prose. AVIF
+  // and HEIC share the ISOBMFF `ftyp` container, and `mif1` is the generic
+  // MIAF brand both are allowed to declare as their major brand: the HEIC
+  // fixture declares `mif1` and some AVIF encoders do too. Treating `mif1`
+  // as HEIC on its own sends an AVIF into libheif, which fails for lack of
+  // an AV1 decoder and reads as a damaged file — telling the user to re-take
+  // a photo that was never damaged.
+  it("refuses avif as an unsupported format whatever its major brand", async () => {
+    const avif = await sharp({
+      create: {
+        width: 200,
+        height: 150,
+        channels: 3,
+        background: "#808080",
+      },
+    })
+      .avif()
+      .toBuffer();
+    expect(avif.toString("ascii", 8, 12)).toBe("avif");
+
+    // Same file, major brand rewritten to the generic MIAF brand. Its
+    // compatible-brands list still names avif/miaf and never heic/hevc,
+    // which is what the sniffer must notice.
+    const genericBrand = Buffer.from(avif);
+    genericBrand.write("mif1", 8, "ascii");
+
+    for (const buf of [avif, genericBrand]) {
+      const result = await decodeUpload(buf);
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.error).toBe("unsupported_format");
+    }
+  });
+
+  // A small file may declare an enormous raster; the decoded raster is what
+  // costs memory, and decoding happens in the web process on the upload
+  // request path (NFR-1.5). 8000x7000 = 56,000,000 px is over this app's
+  // 50 MP ceiling but well under sharp's own 268,402,689 default, so a green
+  // assertion here proves it is *this* app's bound that fired. The error
+  // must not be `corrupt_image`: the file is perfectly valid.
+  it("refuses an image with more pixels than the ceiling", async () => {
+    const tooManyPixels = await sharp({
+      create: {
+        width: 8000,
+        height: 7000,
+        channels: 3,
+        background: "#808080",
+      },
+    })
+      .png()
+      .toBuffer();
+    expect(8000 * 7000).toBeGreaterThan(MAX_INPUT_PIXELS);
+
+    const result = await decodeUpload(tooManyPixels);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toBe("image_too_large");
   });
 });

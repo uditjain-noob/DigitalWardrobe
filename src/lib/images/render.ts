@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import { openImage } from "./open";
 
 /**
  * A rendered image ready to store: always JPEG, always already measured,
@@ -31,9 +31,14 @@ const JPEG_CONTENT_TYPE = "image/jpeg";
  * `.withMetadata()` is called, so simply never calling it is what strips
  * EXIF/GPS from every rendition — photos of someone's wardrobe carry
  * location data that has no business leaving this function.
+ *
+ * The input is opened through `openImage` so the pixel ceiling applies here
+ * too. This function decodes as much as `decodeUpload` does, and from Task 11
+ * onward the worker feeds it the stored original, so a bound only on the
+ * upload path would leave the same decompression bomb reachable here.
  */
 async function render(input: Buffer, longEdge: number): Promise<Rendition> {
-  const { data, info } = await sharp(input)
+  const { data, info } = await openImage(input)
     .rotate()
     .resize({
       width: longEdge,
