@@ -567,7 +567,36 @@ sharp with `.rotate()` (no argument — applies EXIF orientation), `.resize({ fi
 - [ ] **Step 5: Run tests to verify they pass**
 
 Run: `npm test -- tests/lib/images/`
-Expected: PASS, 12 tests.
+Expected: PASS. The plan's own list is 12 tests; the task as built carries more, because
+three review rounds added bounds the plan had not anticipated. Treat the count as a floor,
+not a target.
+
+**The HEIC container must be bounded before `heic-convert` is called.** This is not optional
+hardening and it is the larger half of this task's security surface, so it is recorded here
+rather than only in the ledger. `heic-convert` decodes inside libheif, before sharp ever sees
+the bytes, so `openImage`'s `limitInputPixels` cannot reach it. Measured on this machine:
+
+- `heic-decode`'s own JS wrapper allocates `new Uint8ClampedArray(width*height*4)` from the
+  container's *declared* extents before libheif decodes anything, so libheif's internal
+  pixel-limit is no protection — the JS allocation happens first.
+- Patching the `ispe` box of a 200 KB HEIC to declare 20000x20000 allocated 1.5 GB.
+- Raising the **single top byte** of `ispe`'s `image_width` requests a 2.6 TB typed array,
+  which trips V8's `kMaxReasonableBytes` check and **aborts the process with SIGABRT, exit
+  133**. No `catch` can intercept it. Pre-fix that was an unauthenticated remote DoS killing
+  the web process and every in-flight request with it, from one byte in one upload.
+- A derived **`grid`** item carries its own canvas in its `grid` payload, which libheif builds
+  before comparing it to `ispe`. A 199 KB file declaring a 32000x32000 grid of real tiles cost
+  38 seconds of single-threaded CPU while the `ispe` bound saw only 1.4 MP. Bounding `ispe`
+  alone is therefore insufficient; every declared canvas must be bounded, derived items
+  included, and on a 1-2 OCPU host the CPU cost is a denial path in its own right.
+
+So: walk the ISOBMFF box tree and refuse an over-limit declared canvas *before* calling
+`heic-convert`, returning `'image_too_large'`. Walk the tree properly — do not scan for the
+literal `ispe`, which is reachable inside pixel payload and would refuse valid photos (proven:
+a fake `ispe` planted in `mdat` must not change the verdict). A HEIC with no readable canvas
+must still pass through, or valid files break. The test for this must assert the **absence of
+the allocation and the CPU time**, not merely the error code — a guard that relabels the error
+while still building the canvas passes an error-code assertion and fixes nothing.
 
 - [ ] **Step 6: Commit**
 
