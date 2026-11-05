@@ -449,6 +449,17 @@ git commit -m "feat: per-capability connection tests with specific reasons and s
 
 **Interfaces:**
 - Consumes: `runWithFallback`, `recordAttempts`, `renderThumbnail`, `getObjectStore`.
+
+> **`renderThumbnail` as built in plan 1 cannot serve this task, and this was measured.** Plan
+> 1 Task 9's `render()` hardcodes `.jpeg({ quality: 82 })`; a PNG with a fully transparent
+> border run through it comes out 3-channel JPEG with the corner pixel at RGB 0,0,0 — alpha
+> flattened onto black. That breaks "stores a cutout and a **transparent** thumbnail" below,
+> NFR-3.7 ("thumbnails of normalised images likewise keep their transparency"), and CLAUDE.md's
+> expensive-to-break rule that cutouts are stored with an alpha channel. Resolve it one of two
+> ways before writing this task: give `render()` an output-format parameter (PNG/WebP with
+> alpha), or give this task its own alpha-preserving thumbnail path and drop `renderThumbnail`
+> from Consumes. Do not discover this by writing the test and watching the corner pixel come
+> back black.
 - Produces: `normalisePhoto(photoId: string): Promise<void>`; `enqueueNormalisePhoto(photoId: string): Promise<void>`; `trimAndPad(png: Buffer): Promise<Rendition>`; `type PhotoVersion` gains `'cutout' | 'cutoutThumb'`.
 
 - [ ] **Step 1: Write the failing test**

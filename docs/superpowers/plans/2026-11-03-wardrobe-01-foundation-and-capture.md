@@ -512,7 +512,7 @@ git commit -m "feat: s3-compatible object store with signed read urls"
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `type DecodedImage = { buffer: Buffer; format: 'jpeg' | 'png' | 'webp'; width: number; height: number }`; `decodeUpload(input: Buffer): Promise<Result<DecodedImage, 'unsupported_format' | 'corrupt_image'>>`; `type Rendition = { buffer: Buffer; width: number; height: number; bytes: number; contentType: string }`; `renderDisplay(input: Buffer): Promise<Rendition>`; `renderThumbnail(input: Buffer): Promise<Rendition>`.
+- Produces: `type DecodedImage = { buffer: Buffer; format: 'jpeg' | 'png' | 'webp'; width: number; height: number }`; `decodeUpload(input: Buffer): Promise<Result<DecodedImage, DecodeError>>`; `type DecodeError = 'unsupported_format' | 'corrupt_image' | 'image_too_large'` (exported); `type Rendition = { buffer: Buffer; width: number; height: number; bytes: number; contentType: string }`; `renderDisplay(input: Buffer): Promise<Rendition>`; `renderThumbnail(input: Buffer): Promise<Rendition>`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -552,7 +552,13 @@ Expected: FAIL — modules not found.
 
 - [ ] **Step 3: Implement `decodeUpload` in `src/lib/images/decode.ts`**
 
-Detect the real format from magic bytes, ignoring any declared type (NFR-4.9). HEIC/HEIF goes through `heic-convert` to JPEG, because sharp's prebuilt binaries do not reliably carry libheif. Everything else is validated by asking sharp for metadata; a throw becomes `'corrupt_image'`.
+Detect the real format from magic bytes, ignoring any declared type (NFR-4.9). HEIC/HEIF goes through `heic-convert` to JPEG, because sharp's prebuilt binaries do not reliably carry libheif.
+
+**Validation is not metadata-only.** An earlier version of this step said "validated by asking sharp for metadata; a throw becomes `'corrupt_image'`". That is *false* and was measured to be false: on a JPEG truncated mid-scan, `sharp(buf).metadata()` returns successfully with correct dimensions, because the SOF0 marker carrying them sits ahead of the entropy-coded scan data that was cut. A metadata-only check makes the "refuses a truncated jpeg" test pass for the wrong reason. Validation must force actual pixel work.
+
+**Pixel work must be bounded before it happens.** A forced full raw decode is itself a decompression bomb: measured, a 1 MiB PNG at 16383x16383 (exactly sharp's default `limitInputPixels` ceiling of 268 MP, so that default does not fire) allocates ~1 GB and is *accepted*. The byte cap in Task 10 does not bound pixels. So open every image through one shared helper that sets `limitInputPixels` to 50_000_000 (~4x the largest real phone photo; the 4032x3024 fixture is 12.2 MP), and do the validation decode at a small `resize` rather than at full size — verified to still throw `premature end of JPEG image` on a truncated file while cutting peak memory by an order of magnitude. `metadata()` is still needed alongside it for the true dimensions. Both `decode.ts` and `render.ts` must open images through that helper, because `render.ts` decodes too. This is NFR-1.5 ("no unusual memory") on the request path under open signup, with Postgres co-resident on a 2-4 GB box.
+
+An image refused for exceeding the pixel limit is `'image_too_large'`, never `'corrupt_image'` — it is a valid file, and telling the user it is damaged would send them to re-take a good photo.
 
 - [ ] **Step 4: Implement the two renderers in `src/lib/images/render.ts`**
 
@@ -581,7 +587,7 @@ git commit -m "feat: upload decoding with heic support and rendition rendering"
 
 **Interfaces:**
 - Consumes: `decodeUpload`, `getObjectStore`, `photoKey`, `db`, `enqueueProcessPhoto` (Task 11 — import it; this task's tests stub the queue).
-- Produces: `createItemFromPhoto(input: { userId: string; bytes: Buffer }): Promise<Result<{ itemId: string; photoId: string }, CreateItemError>>`; `type CreateItemError = 'not_verified' | 'too_large' | 'unsupported_format' | 'corrupt_image' | 'item_cap_reached' | 'storage_cap_reached' | 'rate_limited'`. `items` table: `id`, `userId`, `name` (text null), `primaryPhotoId` (uuid null), `createdAt`. `photos` table: `id`, `userId`, `itemId`, `originalBytes` (integer), `displayBytes` (integer null), `thumbBytes` (integer null), `width` (null), `height` (null), `status` (`'pending' | 'ready' | 'failed'`), `createdAt`.
+- Produces: `createItemFromPhoto(input: { userId: string; bytes: Buffer }): Promise<Result<{ itemId: string; photoId: string }, CreateItemError>>`; `type CreateItemError = 'not_verified' | 'too_large' | 'unsupported_format' | 'corrupt_image' | 'image_too_large' | 'item_cap_reached' | 'storage_cap_reached' | 'rate_limited'`. `items` table: `id`, `userId`, `name` (text null), `primaryPhotoId` (uuid null), `createdAt`. `photos` table: `id`, `userId`, `itemId`, `originalBytes` (integer), `displayBytes` (integer null), `thumbBytes` (integer null), `width` (null), `height` (null), `status` (`'pending' | 'ready' | 'failed'`), `createdAt`.
 
 - [ ] **Step 1: Write the failing test**
 

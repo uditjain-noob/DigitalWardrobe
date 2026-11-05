@@ -231,7 +231,7 @@ git commit -m "feat: outfit tags from the shared vocabulary, honouring per-type 
 
 **Interfaces:**
 - Consumes: `decodeUpload`, `renderDisplay`, `renderThumbnail`, `getObjectStore`, `checkCaps`.
-- Produces: `setCoverPhoto(input: { userId: string; outfitId: string; bytes: Buffer }): Promise<Result<{ photoId: string }, 'not_found' | 'too_large' | 'unsupported_format' | 'corrupt_image' | 'storage_cap_reached'>>`; `removeCoverPhoto(input: { userId: string; outfitId: string }): Promise<Result<void, 'not_found'>>`; `coverKey(userId: string, outfitId: string, version: 'display' | 'thumb'): string`.
+- Produces: `setCoverPhoto(input: { userId: string; outfitId: string; bytes: Buffer }): Promise<Result<{ photoId: string }, 'not_found' | 'too_large' | 'unsupported_format' | 'corrupt_image' | 'image_too_large' | 'storage_cap_reached'>>`; `removeCoverPhoto(input: { userId: string; outfitId: string }): Promise<Result<void, 'not_found'>>`; `coverKey(userId: string, outfitId: string, version: 'display' | 'thumb'): string`.
 
 - [ ] **Step 1: Write the failing test**
 
