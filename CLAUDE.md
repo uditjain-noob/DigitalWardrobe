@@ -8,8 +8,9 @@ A mobile-first web app: a photographic record of everything you own to wear, so 
 answer questions about your own wardrobe when you are not standing in front of it. Personal
 project, one primary user, open signup.
 
-**Status: plan 1 in progress, subagent-driven.** Tasks 1-7 complete and reviewed; Task 8 in
-review. The app builds and the suite runs against a real Postgres and Garage.
+**Status: plan 1 in progress, subagent-driven.** The app builds and the suite runs against a
+real Postgres and Garage. For how far along it is, read the ledger named below — not this
+file, which has already gone stale once.
 
 ## Document precedence
 
