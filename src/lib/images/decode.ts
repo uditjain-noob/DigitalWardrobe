@@ -1,6 +1,11 @@
-import convert from "heic-convert";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
+import type { Readable } from "node:stream";
+import { pathToFileURL } from "node:url";
 
 import { err, ok, type Result } from "../../shared/result";
+import { HEIC_CHILD_SOURCE } from "./heic-child";
 import { isPixelLimitError, MAX_INPUT_PIXELS, openImage } from "./open";
 
 /**
@@ -52,15 +57,15 @@ const HEVC_BRANDS = new Set([
 // generic brand defers the decision to those compatible brands.
 const GENERIC_ISOBMFF_BRANDS = new Set(["mif1", "msf1"]);
 
-// 400px on the long edge, not the 32px fix round 1 chose. Measured (this
-// round, this machine): a sweep of 168 single-bit mutations of `upright.jpg`
-// (every offset at roughly each 1/25 of the file, every offset in its last
-// 16 bytes, and a dense band approaching and inside its final 24 bytes, each
-// flipped at bits 0/3/7) found 97 that a 32px `resize` accepted and a
-// full-size decode rejected — and `render()` (which never resizes to 32)
-// then failed on all 97 of 97 (both `renderDisplay` and `renderThumbnail`,
-// checked directly), so "anything that passes `decodeUpload` will render"
-// was false. At 400px the same sweep on the same
+// 400px on the long edge, not the 32px fix round 1 chose. Measured (fix
+// round 3, this machine): a sweep of 168 single-bit mutations of
+// `upright.jpg` (every offset at roughly each 1/25 of the file, every offset
+// in its last 16 bytes, and a dense band approaching and inside its final 24
+// bytes, each flipped at bits 0/3/7) found 97 that a 32px `resize` accepted
+// and a full-size decode rejected — and `render()` (which never resizes to
+// 32) then failed on all 97 of 97 (both `renderDisplay` and
+// `renderThumbnail`, checked directly), so "anything that passes
+// `decodeUpload` will render" was false. At 400px the same sweep on the same
 // fixture agrees with the full decode on all 168 cases (0 full-only, 0
 // edge-only), at the identical cost: ~92ms / ~0MiB external either way,
 // because JPEG shrink-on-load dominates and 400 forces libjpeg to walk
@@ -77,6 +82,79 @@ const GENERIC_ISOBMFF_BRANDS = new Set(["mif1", "msf1"]);
 // (original kept, status `failed`, no data loss).
 const VALIDATION_DECODE_EDGE = 400;
 
+/**
+ * How long the HEIC child process is allowed to run before it is killed.
+ *
+ * This is the number that actually bounds the HEIC path, so it is chosen
+ * from measurement at both ends. All times are `heic-convert` wall clock on
+ * this machine (Node 26.0.0, heic-convert 2.1.0 / libheif-js 1.23.5, idle),
+ * on grids built from `iphone.heic`'s own real 1440x960 HEVC tile with an
+ * honest canvas and honest tile `ispe` — i.e. files libheif decodes to
+ * completion and returns a real JPEG for:
+ *
+ * | legitimate input | wall clock |
+ * |---|---|
+ * | `iphone.heic` (1.4 MP) | 185-267 ms |
+ * | 12.4 MP, 9 tiles | 1,487-1,849 ms |
+ * | 49.8 MP, 36 tiles (a Pixel 9 Pro full-res photo) | 6,209-6,535 ms |
+ * | 77.4 MP, 56 tiles | 9,387-10,182 ms |
+ * | 78.8 MP, 57 tiles (at `MAX_INPUT_PIXELS`) | 9,138-9,815 ms |
+ *
+ * So the slowest *legitimate* conversion this app can be handed — one right
+ * at the 80 MP pixel ceiling — costs about 10 s, and 20 s is twice that.
+ * About 60% of it is not libheif at all: split out, the 78.8 MP case is
+ * ~4.0 s of libheif decode and ~5.8 s of `heic-convert`'s pure-JS
+ * (`jpeg-js`) encode of the resulting 33 MB JPEG. That is worth knowing
+ * because it means the number below is dominated by an encode this app
+ * immediately re-encodes in `render.ts`; handing the raw frame to sharp
+ * instead would roughly halve it, and halve this timeout with it. Not done
+ * here: it changes the bytes `decodeUpload` returns for every HEIC upload,
+ * which is a separate decision from bounding the decode.
+ *
+ * And the attacks this bound exists for — each one measured against fix
+ * round 3's code on this machine, each running libheif to completion, and
+ * three of the four containing no malformed byte at all:
+ *
+ * | attack (file size) | round 3 | round 4 |
+ * |---|---|---|
+ * | 784 references to one real tile (199,234 B) | `image_too_large` 1 ms | 20.0 s |
+ * | the same + a 3-byte duplicate `ipma` entry (199,237 B) | `ok` **53.3 s** | 20.0 s |
+ * | the same + 50,000 filler boxes before `meta` (599,234 B) | `ok` **55.3 s** | 20.0 s |
+ * | nested grids, depth 2 fanout 57 (197,963 B) | `ok` **126.9 s** | 20.0 s |
+ *
+ * 20,000 ms sits 2x above the slowest legitimate conversion and 2.7-6.3x
+ * below the three unbounded routes. The honest limitation: a production host slower
+ * than this machine shifts both columns together, so on a host 2x slower a
+ * genuine 80 MP HEIC would time out and be reported `corrupt_image`. No
+ * shipping phone sensor is at 80 MP (the largest found is the 64 MP class,
+ * `MAX_INPUT_PIXELS`' own table), and the realistic worst case — a 50 MP
+ * flagship photo at 6.5 s — has 3x of headroom.
+ */
+const HEIC_TIMEOUT_MS = 20_000;
+
+/**
+ * The child's V8 old-space cap, in MiB. V8 adds its own fixed overhead on
+ * top, so the resulting `heap_size_limit` is ~608 MiB at this setting.
+ *
+ * Measured on the 78.8 MP legitimate grid above, 3 runs each: at 256 MiB the
+ * child dies with a V8 fatal OOM (`exit 134`) on 2 of 3 runs; 288 MiB is the
+ * boundary where it starts passing; 512 MiB completes in 9.6-10.8 s every
+ * time. 512 is therefore ~1.8x the smallest cap that does not refuse a valid
+ * photo at the pixel ceiling, and still small enough that the child cannot
+ * take out a 2 GB host with Postgres co-resident (NFR-1.5).
+ *
+ * What this does and does not bound, measured rather than assumed: it does
+ * bound the allocation round 2 found — `heic-decode` builds a
+ * `Uint8ClampedArray(width * height * 4)` from the *declared* extent before
+ * libheif decodes anything, and that is a JS typed array, so it is inside
+ * the cap. It does *not* bound libheif's own WASM heap: observed RSS on the
+ * same legitimate 78.8 MP file at a 512 MiB cap ranged 417-799 MiB across
+ * runs, and 1,372 MiB once at a 352 MiB cap. The wall-clock timeout is the
+ * bound that holds for everything; this one is what turns the specific
+ * declared-size allocation into a dead child instead of a dead web process.
+ */
+const HEIC_HEAP_MB = 512;
+
 // Every ISOBMFF box is a 4-byte size (counting the header itself) followed by
 // a 4-byte type. A size of 1 means the real size is a 64-bit value sitting
 // after the type; a size of 0 means "runs to the end of the container".
@@ -89,44 +167,6 @@ const FULL_BOX_PREFIX_BYTES = 4;
 // `ispe` is a FullBox whose payload is image_width then image_height, both
 // unsigned 32-bit big-endian.
 const ISPE_PAYLOAD_BYTES = FULL_BOX_PREFIX_BYTES + 8;
-
-/**
- * The total number of records (ISOBMFF boxes, `ipma` item/association
- * entries, `iloc` item/extent entries, `iref` tile references) the HEIF
- * container analysis below will examine before it gives up on the rest of
- * the file. Shared across every sub-walk in one `declaredHeifWork` call, so
- * the bound is on *total* work, not on any single box type.
- *
- * Why a budget at all: the box walk is synchronous, on the main thread,
- * before any async work. Measured worst case at the 15 MB NFR-3.4 cap: 1.87
- * million 8-byte top-level boxes cost 228ms (~0.12us/box). That is not
- * alarming by itself, but it is cheap to bound, and the new `ipma`/`iloc`/
- * `iref` record-level parsers this round adds are new surface of the same
- * kind that a hostile file could pad independently of box count.
- *
- * Why 50,000: a real, complex tiled 48MP HEIC (per `declaredGridTileWork`'s
- * doc comment) has on the order of a few hundred boxes and items end to
- * end — thumbnail, ~192 tiles, their `hvcC`/`ispe` properties, one `dimg`
- * reference list. 50,000 is multiple orders of magnitude above that, so no
- * legitimate file is at risk of exhausting it, while bounding worst-case
- * cost to roughly 50,000 * 0.12-0.2us =~ 6-10ms (measured below). Exhausting
- * the budget never refuses a file on its own — every function below simply
- * stops looking and returns whatever it already found (or `null`), falling
- * through to the same "no opinion" path a parse failure already takes.
- */
-const MAX_RECORDS_VISITED = 50_000;
-
-type Budget = { remaining: number };
-
-/** Spends `n` units of `budget`. Returns false (and zeroes it) once it can't. */
-function spend(budget: Budget, n = 1): boolean {
-  if (budget.remaining < n) {
-    budget.remaining = 0;
-    return false;
-  }
-  budget.remaining -= n;
-  return true;
-}
 
 type BoxBounds = {
   type: string;
@@ -148,24 +188,25 @@ type BoxBounds = {
  * Every declared size is clamped to the container before it is used, so a
  * malformed or hostile size field can never drive a read past the end of the
  * upload. A box whose declared size cannot even cover its own header ends the
- * walk, which is also what guarantees `offset` advances and the loop
- * terminates. `budget` additionally bounds how many boxes this walk (and
- * every other walk sharing the same `budget`) will visit in total — see
- * `MAX_RECORDS_VISITED`.
+ * walk, which is also what guarantees `offset` advances by at least
+ * `BOX_HEADER_BYTES` every iteration — so one walk visits at most
+ * `(end - start) / 8` boxes, the nesting below it is a fixed depth, and the
+ * whole analysis is therefore bounded by the upload's own size without
+ * needing a record budget of its own. (Fix round 3 had one. It was deleted
+ * because it was starvable: 50,000 eight-byte filler boxes ahead of `meta`
+ * exhausted it, and "budget exhausted" and "nothing to say" returned the
+ * same value, so the file passed through unbounded. Measured cost of not
+ * having it, at NFR-3.4's 15 MB byte cap, 5 runs each: 1,966,076 eight-byte
+ * top-level boxes 176-200 ms; the same inside one `meta` 193-294 ms; the
+ * same as `infe` records inside one `iinf` 171-212 ms; 786,428 `ispe` boxes
+ * inside one `ipco` 75-85 ms. So the worst input the byte cap allows costs
+ * ~0.3 s of one core, bounded by its own length, which is a price worth
+ * paying for a check that cannot be silenced.)
  */
-function* childBoxes(
-  buf: Buffer,
-  start: number,
-  end: number,
-  budget: Budget,
-): Generator<BoxBounds> {
+function* childBoxes(buf: Buffer, start: number, end: number): Generator<BoxBounds> {
   let offset = start;
 
   while (offset + BOX_HEADER_BYTES <= end) {
-    if (!spend(budget)) {
-      return;
-    }
-
     const declared = buf.readUInt32BE(offset);
     const type = buf.toString("ascii", offset + 4, offset + BOX_HEADER_BYTES);
 
@@ -211,72 +252,6 @@ function readUIntN(buf: Buffer, offset: number, n: number): number {
 }
 
 /**
- * The pixel count of each property in one `ipco` box, in order (1-based
- * `ipma` property indices address this array as `props[index - 1]`), or
- * `null` at any index that is not an `ispe` with a readable payload.
- */
-function readIpco(buf: Buffer, ipco: BoxBounds, budget: Budget): (number | null)[] {
-  const props: (number | null)[] = [];
-  for (const prop of childBoxes(buf, ipco.payloadStart, ipco.end, budget)) {
-    if (prop.type === "ispe" && prop.payloadStart + ISPE_PAYLOAD_BYTES <= prop.end) {
-      const width = buf.readUInt32BE(prop.payloadStart + FULL_BOX_PREFIX_BYTES);
-      const height = buf.readUInt32BE(prop.payloadStart + FULL_BOX_PREFIX_BYTES + 4);
-      props.push(width > 0 && height > 0 ? width * height : null);
-    } else {
-      props.push(null);
-    }
-  }
-  return props;
-}
-
-/**
- * `ipma`: item_ID -> the list of 1-based property indices associated with
- * it. Handles both ID widths (version 0 = 16-bit, else 32-bit) and both
- * index widths (flags bit 0 set = 15-bit, else 7-bit; the essential bit is
- * stripped). Every entry and every per-item association spends one unit of
- * `budget` — `entry_count`/`association_count` are attacker-controlled
- * fields, so without this an `ipma` box could demand far more parsing than
- * its own box-walk cost (one box) would suggest.
- */
-function readIpma(buf: Buffer, ipma: BoxBounds, budget: Budget): Map<number, number[]> {
-  const map = new Map<number, number[]>();
-  const start = ipma.payloadStart;
-  const end = ipma.end;
-  if (start + FULL_BOX_PREFIX_BYTES + 4 > end) {
-    return map;
-  }
-  const version = buf[start];
-  const flagsLowByte = buf[start + 3];
-  let p = start + FULL_BOX_PREFIX_BYTES;
-  const entryCount = buf.readUInt32BE(p);
-  p += 4;
-  const idBytes = version < 1 ? 2 : 4;
-  const indexIs15Bit = (flagsLowByte & 1) === 1;
-
-  for (let i = 0; i < entryCount; i++) {
-    if (!spend(budget) || p + idBytes + 1 > end) {
-      return map;
-    }
-    const itemId = idBytes === 2 ? buf.readUInt16BE(p) : buf.readUInt32BE(p);
-    p += idBytes;
-    const assocCount = buf[p];
-    p += 1;
-    const indices: number[] = [];
-    for (let j = 0; j < assocCount; j++) {
-      const entryBytes = indexIs15Bit ? 2 : 1;
-      if (!spend(budget) || p + entryBytes > end) {
-        return map;
-      }
-      const raw = indexIs15Bit ? buf.readUInt16BE(p) : buf[p];
-      indices.push(raw & (indexIs15Bit ? 0x7fff : 0x7f));
-      p += entryBytes;
-    }
-    map.set(itemId, indices);
-  }
-  return map;
-}
-
-/**
  * `iinf`: item_ID -> item type, for items typed `grid` or `iovl` only (every
  * other type is irrelevant to the bound below). `infe` version 0/1 carry no
  * item_type field at all (pre-HEIF) and are skipped; only version 2 (16-bit
@@ -285,7 +260,6 @@ function readIpma(buf: Buffer, ipma: BoxBounds, budget: Budget): Map<number, num
 function readIinf(
   buf: Buffer,
   box: BoxBounds,
-  budget: Budget,
   out: Map<number, "grid" | "iovl">,
 ): void {
   const start = box.payloadStart;
@@ -298,7 +272,7 @@ function readIinf(
   if (entriesStart > box.end) {
     return;
   }
-  for (const infe of childBoxes(buf, entriesStart, box.end, budget)) {
+  for (const infe of childBoxes(buf, entriesStart, box.end)) {
     if (infe.type !== "infe" || infe.payloadStart >= infe.end) {
       continue;
     }
@@ -342,13 +316,12 @@ type ItemLocation = {
  * `length_size`/`base_offset_size`/`index_size` of 0, 4 or 8 bytes are
  * supported, which is every value any real encoder uses; anything else
  * aborts the whole box rather than mis-parsing it.
+ *
+ * `item_count` and `extent_count` are attacker-controlled, but every
+ * iteration either advances `p` by at least two bytes or returns, so the
+ * loops are bounded by the box's own payload length.
  */
-function readIloc(
-  buf: Buffer,
-  box: BoxBounds,
-  budget: Budget,
-  out: Map<number, ItemLocation>,
-): void {
+function readIloc(buf: Buffer, box: BoxBounds, out: Map<number, ItemLocation>): void {
   const start = box.payloadStart;
   const end = box.end;
   if (start + FULL_BOX_PREFIX_BYTES + 2 > end) {
@@ -393,9 +366,6 @@ function readIloc(
   }
 
   for (let i = 0; i < itemCount; i++) {
-    if (!spend(budget)) {
-      return;
-    }
     let itemId: number;
     if (version < 2) {
       if (p + 2 > end) {
@@ -435,9 +405,6 @@ function readIloc(
 
     let firstExtent: { extentOffset: number; extentLength: number } | null = null;
     for (let j = 0; j < extentCount; j++) {
-      if (!spend(budget)) {
-        return;
-      }
       if ((version === 1 || version === 2) && indexSize > 0) {
         if (p + indexSize > end) {
           return;
@@ -454,62 +421,15 @@ function readIloc(
       if (j === 0) {
         firstExtent = { extentOffset, extentLength };
       }
+      if (offsetSize === 0 && lengthSize === 0 && indexSize === 0) {
+        // Nothing in this extent record consumes a byte, so continuing would
+        // spin `extentCount` (up to 65,535) times for no information.
+        break;
+      }
     }
 
     if (extentCount === 1 && firstExtent) {
       out.set(itemId, { constructionMethod, baseOffset, ...firstExtent });
-    }
-  }
-}
-
-type DimgReference = { declaredCount: number; toIds: number[] };
-
-/**
- * `iref`'s `dimg` ("derived image") entries: for each, the item it derives
- * and the *declared* `reference_count` alongside however many of its
- * referenced item IDs this walk managed to read before the shared `budget`
- * ran out.
- *
- * `declaredCount` is read once, directly — it costs nothing extra and is
- * never gated by `budget` — and is kept separate from `toIds.length` on
- * purpose: `declaredGridTileWork` multiplies by `declaredCount`, not by how
- * many IDs were actually enumerated, so that a file engineered to exhaust
- * `budget` on decoys *before* this reference list is reached still yields
- * the correct (large) reference count for whatever tile size it *did*
- * manage to resolve, rather than silently understating it. `reference_count`
- * is a 16-bit field (max 65,535) regardless, so enumerating it in full is
- * always cheap on its own; the budget exists for the case of many `dimg`
- * boxes, not a large count in one of them.
- */
-function readIref(buf: Buffer, box: BoxBounds, budget: Budget, out: DimgReference[]): void {
-  if (box.payloadStart >= box.end) {
-    return;
-  }
-  const version = buf[box.payloadStart];
-  const idBytes = version === 0 ? 2 : 4;
-  const refsStart = box.payloadStart + FULL_BOX_PREFIX_BYTES;
-
-  for (const ref of childBoxes(buf, refsStart, box.end, budget)) {
-    if (ref.type !== "dimg") {
-      continue;
-    }
-    let p = ref.payloadStart;
-    if (p + idBytes + 2 > ref.end) {
-      continue;
-    }
-    p += idBytes; // from_item_ID: unused, every reference list is treated the same.
-    const declaredCount = buf.readUInt16BE(p);
-    p += 2;
-    const toIds: number[] = [];
-    for (let i = 0; i < declaredCount; i++) {
-      if (!spend(budget) || p + idBytes > ref.end) {
-        break;
-      }
-      toIds.push(idBytes === 2 ? buf.readUInt16BE(p) : buf.readUInt32BE(p));
-      p += idBytes;
-    }
-    if (declaredCount > 0) {
-      out.push({ declaredCount, toIds });
     }
   }
 }
@@ -524,7 +444,13 @@ function resolveItemBytes(
     // construction_method 0: an absolute file offset.
     const start = loc.baseOffset + loc.extentOffset;
     const end = start + loc.extentLength;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > buf.length || end < start) {
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      end > buf.length ||
+      end < start
+    ) {
       return null;
     }
     return { start, end };
@@ -601,83 +527,44 @@ function readOverlayOutputPixels(buf: Buffer, start: number, end: number): numbe
 }
 
 /**
- * The largest number of pixels any signal in this HEIF container implies
- * will be decoded, or `null` if none could be read. Three independent
- * signals, each catching something the others miss:
+ * The largest output canvas this HEIF container *declares*, or `null` if it
+ * declares none this parser can read. A cheap pre-filter, not the bound:
+ * the bound is `convertHeicInChild`'s timeout and heap cap. Two signals,
+ * both of them a declared *output size* rather than a prediction of what
+ * libheif will do with it:
  *
- * 1. **The maximum over every `ispe` box.** This is round 2's whole bound:
- *    `heic-decode` allocates `width * height * 4` straight from the
- *    *declared* extent before libheif decodes anything (see that round's
- *    report for the 1.5 GiB / fatal-abort measurements), so the declared
- *    extent must be bounded before any byte reaches `heic-convert`.
+ * 1. **The maximum over every `ispe` box.** `heic-decode` allocates
+ *    `width * height * 4` straight from the declared extent before libheif
+ *    decodes anything (fix round 2 measured 1,526 MiB from a 200 KB file,
+ *    and a fatal, uncatchable V8 abort from a single raised byte), so the
+ *    declared extent is worth refusing before the bytes go anywhere. The
+ *    child process now contains that abort, but refusing it here costs 0 ms
+ *    instead of a process spawn.
  *
  * 2. **A derived item's own declared canvas**, read directly from its
- *    `grid`/`iovl` payload. This exists because signal 1 is not enough: a
- *    `grid` or `iovl` item is required to carry an `ispe` property, but
- *    nothing requires that `ispe` to agree with the `output_width`/
- *    `output_height` the item's *own payload* declares, and it is the
- *    payload's value — not `ispe` — that libheif allocates a canvas for
- *    internally while compositing. Measured directly: a hand-built `iovl`
- *    whose `ispe` says 1440x960 (matching its one real source tile) but
- *    whose payload declares a 20000x20000 canvas decodes to **907 MiB
- *    RSS in 972ms**, while signal 1 alone reports 1,382,400 px — 58x under
- *    this app's ceiling — and never fires. (`grid` has the identical
- *    construction, confirmed by the box format; signal 3 below separately
- *    and more directly closes the specific `grid` exploit this round
- *    exists for.)
+ *    `grid`/`iovl` payload. Signal 1 is not enough on its own: a `grid` or
+ *    `iovl` item is required to carry an `ispe` property, but nothing
+ *    requires that `ispe` to agree with the `output_width`/`output_height`
+ *    the item's *own payload* declares, and it is the payload's value that
+ *    libheif allocates a compositing canvas for. Measured: a hand-built
+ *    `iovl` whose `ispe` says 1440x960 (matching its one real source tile)
+ *    but whose payload declares 20000x20000 decodes to 907 MiB RSS in
+ *    972 ms, while signal 1 alone reports 1,382,400 px — 58x under the
+ *    ceiling — and never fires.
  *
- * 3. **Total declared tile-decode work**: for every `dimg` item reference
- *    list, `declared reference_count * the largest ispe among the
- *    referenced items`. This is the one signal 1 and 2 both miss, and it is
- *    the critical finding this round exists to close: a `grid` item can
- *    set its own `ispe` *and* its payload's `output_width`/`output_height`
- *    to agree with each other and with the real tile size — both signals 1
- *    and 2 then see nothing wrong — while independently declaring far more
- *    rows/columns than the canvas needs, each pointing at the same real
- *    tile item repeated. Measured: a 1440x960-canvas `grid` built from
- *    `iphone.heic`'s own real 1440x960 tile, referenced 784 times (28x28),
- *    stays a 199,280-byte file, reports 1,382,400 px on signals 1 and 2
- *    (37x *under* the ceiling), and costs libheif **~1.08 gigapixels of
- *    real decode work — 142 MiB peak RSS but 37-39 seconds of wall time** —
- *    because it decodes and discards 784 copies of a genuine 1440x960 tile
- *    to fill a canvas it then rejects for a size mismatch. At Task 16's 200
- *    uploads/hour/account with nothing serialising them, one account can
- *    demand multiple CPU-hours per hour this way, and every request looks
- *    like a success (the file is eventually refused, 38 seconds later, with
- *    *normal* memory) rather than an error any existing check would catch.
- *    A legitimate tiled photo's total tile work is approximately its own
- *    canvas area (a 48MP iPhone photo is roughly 192 tiles of 512x512 =~
- *    50MP), so this bound tracks genuine decode cost rather than being an
- *    arbitrary multiplier, and it cannot reject a real photo for the same
- *    reason signal 1's "maximum over every ispe" cannot: no legitimate
- *    encoder declares more total tile area than its own canvas.
+ * Neither signal can refuse a valid photograph, which is the property that
+ * matters and the one a *work* prediction does not have. A real file's
+ * declared output size is its real output size; a prediction of decode cost
+ * has to model libheif, and fix round 3 measured it both failing to bound
+ * (three routes, none of them needing a malformed byte) and refusing genuine
+ * 48/50/64 MP HDR photos, whose ISO 21496-1 `tmap` item legitimately
+ * references two full-size images and so computed `2 x full resolution`.
+ * That signal is gone. Do not reintroduce it.
  *
- * `iovl` was not reachable by the original review (it could not build a
- * well-formed one) but is reachable and was built for this round: libheif
- * enforces its own internal cap on the number of images one overlay may
- * composite (measured: refused, cheaply, above 5 real references — far
- * below anything that would make signal 3's reference-count multiplier
- * relevant to `iovl` in practice), which is why `iovl`'s exploitable
- * dimension is its *canvas* (signal 2) rather than its reference count.
- * `grid` has no such internal cap on tile count (the 784-reference case
- * above decoded in full before libheif complained), which is why signal 3
- * exists at all.
- *
- * All of the box/record walks above share one `Budget` (`MAX_RECORDS_VISITED`),
- * so no combination of input can make this analysis cost more than that
- * budget allows — see its own doc comment for the one honest limitation
- * that follows from sharing it: a file that spends almost the entire budget
- * on decoy records *before* the real `dimg` reference list could, in
- * principle, exhaust the budget before resolving any tile's pixel size for
- * that list, leaving signal 3 blind to it. Signals 1 and 2 do not share
- * this specific weakness (they need only the tiny ipco/iinf/iloc/idat
- * records for whichever item they are directly evaluating), so an attacker
- * would need to additionally keep the `ispe` and derived-canvas fields
- * honest to hide from every signal at once — not demonstrated, and
- * increasingly contrived, but not disproven either.
+ * Exhausting nothing, refusing nothing, and returning `null` are all the
+ * same outcome here: the file goes to the child, which is bounded anyway.
  */
-function declaredHeifWork(buf: Buffer): number | null {
-  const budget: Budget = { remaining: MAX_RECORDS_VISITED };
+function declaredCanvasPixels(buf: Buffer): number | null {
   let max: number | null = null;
   const note = (pixels: number | null) => {
     if (pixels !== null && (max === null || pixels > max)) {
@@ -685,11 +572,11 @@ function declaredHeifWork(buf: Buffer): number | null {
     }
   };
 
-  // meta > {iprp > ipco > ispe, iprp > ipma, iinf, iloc, iref, idat}. `meta`
-  // is a FullBox; the others plain containers (iprp/ipco) or records parsed
-  // directly (ipma/iinf/iloc/iref). Depth from `meta` is fixed, so no amount
-  // of nesting in the input can drive recursion.
-  for (const meta of childBoxes(buf, 0, buf.length, budget)) {
+  // meta > {iprp > ipco > ispe, iinf, iloc, idat}. `meta` is a FullBox; the
+  // others plain containers (iprp/ipco) or records parsed directly
+  // (iinf/iloc). Depth from `meta` is fixed, so no amount of nesting in the
+  // input can drive recursion.
+  for (const meta of childBoxes(buf, 0, buf.length)) {
     if (meta.type !== "meta") {
       continue;
     }
@@ -698,47 +585,30 @@ function declaredHeifWork(buf: Buffer): number | null {
     let idatBox: BoxBounds | null = null;
     const derivedItemTypes = new Map<number, "grid" | "iovl">();
     const itemLocations = new Map<number, ItemLocation>();
-    const dimgRefs: DimgReference[] = [];
-    const pixelsByItem = new Map<number, number>();
 
-    for (const child of childBoxes(buf, metaChildrenStart, meta.end, budget)) {
+    for (const child of childBoxes(buf, metaChildrenStart, meta.end)) {
       if (child.type === "idat") {
         if (!idatBox) {
           idatBox = child;
         }
       } else if (child.type === "iinf") {
-        readIinf(buf, child, budget, derivedItemTypes);
+        readIinf(buf, child, derivedItemTypes);
       } else if (child.type === "iloc") {
-        readIloc(buf, child, budget, itemLocations);
-      } else if (child.type === "iref") {
-        readIref(buf, child, budget, dimgRefs);
+        readIloc(buf, child, itemLocations);
       } else if (child.type === "iprp") {
-        let ipcoBox: BoxBounds | null = null;
-        let ipmaBox: BoxBounds | null = null;
-        for (const grandchild of childBoxes(buf, child.payloadStart, child.end, budget)) {
-          if (grandchild.type === "ipco" && !ipcoBox) {
-            ipcoBox = grandchild;
-          } else if (grandchild.type === "ipma" && !ipmaBox) {
-            ipmaBox = grandchild;
+        for (const grandchild of childBoxes(buf, child.payloadStart, child.end)) {
+          if (grandchild.type !== "ipco") {
+            continue;
           }
-        }
-        if (ipcoBox) {
-          const ipcoProps = readIpco(buf, ipcoBox, budget);
-          for (const pixels of ipcoProps) {
-            note(pixels); // signal 1
-          }
-          if (ipmaBox) {
-            const assocs = readIpma(buf, ipmaBox, budget);
-            for (const [itemId, indices] of assocs) {
-              for (const index of indices) {
-                const pixels = ipcoProps[index - 1];
-                if (pixels !== null && pixels !== undefined) {
-                  const prev = pixelsByItem.get(itemId);
-                  if (prev === undefined || pixels > prev) {
-                    pixelsByItem.set(itemId, pixels);
-                  }
-                }
-              }
+          for (const prop of childBoxes(buf, grandchild.payloadStart, grandchild.end)) {
+            // Signal 1.
+            if (prop.type !== "ispe" || prop.payloadStart + ISPE_PAYLOAD_BYTES > prop.end) {
+              continue;
+            }
+            const width = buf.readUInt32BE(prop.payloadStart + FULL_BOX_PREFIX_BYTES);
+            const height = buf.readUInt32BE(prop.payloadStart + FULL_BOX_PREFIX_BYTES + 4);
+            if (width > 0 && height > 0) {
+              note(width * height);
             }
           }
         }
@@ -761,23 +631,119 @@ function declaredHeifWork(buf: Buffer): number | null {
           : readOverlayOutputPixels(buf, bytes.start, bytes.end),
       );
     }
-
-    // Signal 3: declared reference count x the referenced tiles' own size.
-    for (const { declaredCount, toIds } of dimgRefs) {
-      let tilePixels = 0;
-      for (const id of toIds) {
-        const pixels = pixelsByItem.get(id);
-        if (pixels !== undefined && pixels > tilePixels) {
-          tilePixels = pixels;
-        }
-      }
-      if (tilePixels > 0) {
-        note(declaredCount * tilePixels);
-      }
-    }
   }
 
   return max;
+}
+
+/**
+ * Where `heic-convert` lives, as an absolute path, resolved once in the
+ * parent. The child is started with `node -e`, which has no containing
+ * module, so a bare specifier there would resolve against the cwd — fine in
+ * development, not something to depend on in a container. Falls back through
+ * the cwd's own `package.json` and finally to the bare specifier, so a
+ * layout this does not anticipate degrades to "whatever the child can find"
+ * rather than to a hard failure.
+ */
+let heicConvertPath: string | null = null;
+function resolveHeicConvert(): string {
+  if (heicConvertPath !== null) {
+    return heicConvertPath;
+  }
+  const bases = [import.meta.url, pathToFileURL(path.join(process.cwd(), "package.json")).href];
+  for (const base of bases) {
+    try {
+      heicConvertPath = createRequire(base).resolve("heic-convert");
+      return heicConvertPath;
+    } catch {
+      // Try the next base.
+    }
+  }
+  heicConvertPath = "heic-convert";
+  return heicConvertPath;
+}
+
+/**
+ * Converts HEIC bytes to JPEG in a child process with a hard wall-clock kill
+ * and a V8 heap cap.
+ *
+ * This is the bound on the HEIC path, and it is an *enforcement* bound: it
+ * does not need to understand what the container asks libheif to do, which
+ * is why it holds for container shapes nobody has enumerated. Fix rounds 1-3
+ * each predicted the decode's cost from container metadata, and each
+ * prediction was defeated by a well-formed file (a grid of grids, 50,000
+ * filler boxes, a three-byte `ipma` divergence) while also refusing real
+ * photographs. See `HEIC_TIMEOUT_MS` for both columns of measurements.
+ *
+ * Three things it buys that no in-process check can:
+ *
+ * - **The uncatchable abort becomes a dead child.** A single raised byte in
+ *   `ispe` makes `heic-decode` ask for a 2.6 TB typed array, which trips
+ *   V8's `kMaxReasonableBytes` and aborts the process — no `catch` runs.
+ *   Measured in a child at this heap cap: `exit 133`, and the parent is
+ *   alive and returns a `Result`.
+ * - **Runaway CPU is capped** at `HEIC_TIMEOUT_MS` regardless of shape.
+ * - **The decode's memory is in another process**, so an over-allocation
+ *   kills that process rather than the web process Postgres shares a host
+ *   with (NFR-1.5).
+ *
+ * The timeout kill is `SIGKILL`, not `SIGTERM`: a child spinning inside
+ * libheif's WASM is not running JS, so it would never reach a signal
+ * handler, and `SIGTERM`'s default disposition can be lost to a pending
+ * microtask queue. Nothing in the child owns a resource worth unwinding — it
+ * holds one pipe and one buffer — so there is nothing to lose by killing it
+ * outright.
+ *
+ * Lifecycle: the timer is cleared and the child killed on `close`, on an
+ * `error` from `spawn` itself, and on the timeout. `close` (not `exit`) is
+ * what resolves the promise, so fd 3 is fully drained first. The promise is
+ * settled exactly once.
+ */
+async function convertHeicInChild(input: Buffer): Promise<Buffer | null> {
+  return new Promise<Buffer | null>((resolve) => {
+    let settled = false;
+    const finish = (value: Buffer | null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+      resolve(value);
+    };
+
+    // NODE_OPTIONS is stripped so that an inherited `--max-old-space-size`
+    // or loader hook cannot change what this child is, and so the cap below
+    // is the only one in play.
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    const child = spawn(
+      process.execPath,
+      [`--max-old-space-size=${HEIC_HEAP_MB}`, "-e", HEIC_CHILD_SOURCE, resolveHeicConvert()],
+      { stdio: ["pipe", "ignore", "ignore", "pipe"], env },
+    );
+
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+    }, HEIC_TIMEOUT_MS);
+
+    const out = child.stdio[3] as Readable | null | undefined;
+    const chunks: Buffer[] = [];
+    out?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    out?.on("error", () => finish(null));
+
+    // A child that died before reading its input turns the write into EPIPE,
+    // which must not become an unhandled error event.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+
+    child.on("error", () => finish(null));
+    child.on("close", (code, signal) => {
+      finish(code === 0 && signal === null && chunks.length > 0 ? Buffer.concat(chunks) : null);
+    });
+  });
 }
 
 /**
@@ -912,24 +878,27 @@ export async function decodeUpload(
   }
 
   if (sniffed === "heic") {
-    // `openImage`'s ceiling cannot reach this path — see `declaredHeifWork`
-    // — so the container's own declared decode work is checked before any
-    // byte is handed to libheif. A container with no readable signal is
-    // *not* refused on that basis: it must still reach `heic-convert`, or
-    // valid files whose properties this parser cannot follow would be
-    // rejected. Measured, that pass-through is safe: with every `ispe`
-    // renamed away, libheif allocates nothing and produces a degenerate
-    // image that `decodeAndMeasure` then rejects.
-    const declaredPixels = declaredHeifWork(input);
+    // `openImage`'s ceiling cannot reach this path — libheif decodes the
+    // container before sharp sees anything — so the container's own declared
+    // output size is checked first. This is a pre-filter: it refuses the
+    // obvious bombs in 0 ms without spawning anything, and a container with
+    // no readable canvas is *not* refused on that basis (valid files whose
+    // properties this parser cannot follow must still decode). Everything it
+    // passes is bounded by the child process instead.
+    const declaredPixels = declaredCanvasPixels(input);
     if (declaredPixels !== null && declaredPixels > MAX_INPUT_PIXELS) {
       return err("image_too_large");
     }
 
-    let jpegBuffer: Buffer;
-    try {
-      const converted = await convert({ buffer: input, format: "JPEG" });
-      jpegBuffer = Buffer.from(converted);
-    } catch {
+    const jpegBuffer = await convertHeicInChild(input);
+    if (jpegBuffer === null) {
+      // A timeout kill, an OOM kill, a V8 fatal abort and a `heic-convert`
+      // rejection all arrive here. They are all `corrupt_image`: only the
+      // pre-filter above, which knows it is looking at a declared size,
+      // reports `image_too_large`. The one case this label is wrong for is
+      // an infrastructure failure (the child could not be spawned at all) —
+      // `DecodeError` has no code for that, and Task 11's degrade path
+      // (original kept, status `failed`) is the same either way.
       return err("corrupt_image");
     }
 

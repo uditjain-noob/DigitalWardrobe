@@ -13,7 +13,7 @@ function fixture(name: string): Buffer {
   return readFileSync(path.join(FIXTURES_DIR, name));
 }
 
-// A deliberately separate, minimal ISOBMFF walk, so the HEIC bomb below is
+// A deliberately separate, minimal ISOBMFF walk, so the HEIC bombs below are
 // located by parsing rather than by hardcoded offsets (which would silently
 // stop patching anything if the fixture were ever replaced) — and so it does
 // not lean on the production walker it is meant to be testing. It only has
@@ -129,11 +129,11 @@ function ispeExtentOffsets(buf: Buffer): number[] {
   return found;
 }
 
-// --- Minimal ISOBMFF box builders, for assembling a derived-image (`grid`/
-// `iovl`) HEIF file out of `iphone.heic`'s own real bytes. Deliberately
-// separate from `src/lib/images/decode.ts`'s own builders (it has none —
-// it only ever reads) and kept small: just enough to construct the one
-// shape each test below needs, not a general encoder.
+// --- Minimal ISOBMFF box builders, for assembling derived-image (`grid`/
+// `iovl`/`tmap`) HEIF files out of `iphone.heic`'s own real bytes.
+// Deliberately separate from `src/lib/images/decode.ts`'s own builders (it
+// has none — it only ever reads) and kept small: just enough to construct
+// the shapes below, not a general encoder.
 
 function u16(n: number): Buffer {
   const b = Buffer.alloc(2);
@@ -158,6 +158,9 @@ function fullbox(type: string, version: number, flags: number, ...payload: Buffe
 function infe(id: number, type: string): Buffer {
   return fullbox("infe", 2, 0, u16(id), u16(0), asciiBuf(type), Buffer.from([0]));
 }
+function ispeBox(w: number, h: number): Buffer {
+  return fullbox("ispe", 0, 0, u32(w), u32(h));
+}
 /** Version-1 `iloc`: 32-bit offsets/lengths, one extent per item, construction_method per item. */
 function ilocV1(items: { id: number; method: number; base: number; offset: number; length: number }[]): Buffer {
   // 0x44: offset_size=4, length_size=4. 0x40: base_offset_size=4, index_size=0.
@@ -178,15 +181,48 @@ function ipma(assocs: { id: number; props: number[] }[]): Buffer {
 function dimgRef(from: number, toIds: number[]): Buffer {
   return box("dimg", u16(from), u16(toIds.length), ...toIds.map(u16));
 }
+/** `n` eight-byte top-level boxes of the given type, as raw bytes. */
+function topLevelFiller(n: number, type: string): Buffer {
+  const one = Buffer.concat([u32(8), asciiBuf(type)]);
+  return n > 0 ? Buffer.concat(new Array(n).fill(one)) : Buffer.alloc(0);
+}
+
+/** The pieces of `iphone.heic` every builder below reuses, located by parsing. */
+function realPieces() {
+  const real = fixture("iphone.heic");
+  const ftyp = findBox(real, 0, real.length, "ftyp")!;
+  const meta = findBox(real, 0, real.length, "meta")!;
+  const mdat = findBox(real, 0, real.length, "mdat")!;
+  const hdlr = findBox(real, meta.payloadStart + 4, meta.end, "hdlr")!;
+  const iprp = findBox(real, meta.payloadStart + 4, meta.end, "iprp")!;
+  const ipco = findBox(real, iprp.payloadStart, iprp.end, "ipco")!;
+  const iloc = findBox(real, meta.payloadStart + 4, meta.end, "iloc")!;
+  const tile = locateIlocExtent(real, iloc, 20002)!;
+  return {
+    ftypBytes: real.subarray(ftyp.boxStart, ftyp.end),
+    hdlrBytes: real.subarray(hdlr.boxStart, hdlr.end),
+    // The ipco *payload* (its four children: hvcC, ispe 1440x960, hvcC,
+    // ispe 240x160 — property indices 1-4), so another property can be
+    // appended after them.
+    ipcoChildren: real.subarray(ipco.payloadStart, ipco.end),
+    mdatSlice: real.subarray(mdat.boxStart, mdat.end),
+    tileLength: tile.length,
+    tileOffsetInSlice: tile.base + tile.offset - mdat.boxStart,
+  };
+}
 
 /**
- * Assembles a HEIF file whose primary item is a `grid` (if `rows`/`cols`
- * given) or an `iovl` (if `canvas` given directly with no tiling), built
+ * Assembles a HEIF file whose primary item is a `grid` or an `iovl`, built
  * from `iphone.heic`'s own `ftyp`/`hdlr`/`ipco` boxes and its one real
- * decodable tile (item 20002), located by parsing rather than hardcoded
- * offsets. `ipma` always associates the derived item with the *real*
- * 1440x960 `ispe` (property index 2) — the whole point of both tests below
- * is that `ispe` stays honest while something else is not.
+ * decodable 1440x960 tile (item 20002), located by parsing rather than
+ * hardcoded offsets.
+ *
+ * By default `ipma` associates the derived item with the *real* 1440x960
+ * `ispe` (property index 2), so every declared size in the container is
+ * honest and small — which is the point of the attack shapes. With
+ * `honestCanvasIspe` it instead gets a freshly appended `ispe` equal to the
+ * canvas, which is what a real tiled photo looks like and what makes the
+ * file genuinely decodable at a size larger than one tile.
  */
 function buildDerivedImageFile(opts: {
   kind: "grid" | "iovl";
@@ -198,22 +234,19 @@ function buildDerivedImageFile(opts: {
   /** grid only: rows/columns declared in the `grid` payload. */
   rows?: number;
   columns?: number;
+  /** Give the derived item an `ispe` equal to its canvas (a valid tiled photo). */
+  honestCanvasIspe?: boolean;
+  /**
+   * Re-review finding 1: a trailing duplicate `ipma` entry for the tile
+   * item with an empty association list. Three bytes, no effect on libheif,
+   * and it made fix round 3's tile size unresolvable.
+   */
+  duplicateIpmaEntry?: boolean;
+  /** Eight-byte filler boxes inserted between `ftyp` and `meta`. */
+  topLevelFillerBoxes?: number;
 }): Buffer {
-  const real = fixture("iphone.heic");
-  const ftyp = findBox(real, 0, real.length, "ftyp")!;
-  const meta = findBox(real, 0, real.length, "meta")!;
-  const mdat = findBox(real, 0, real.length, "mdat")!;
-  const hdlr = findBox(real, meta.payloadStart + 4, meta.end, "hdlr")!;
-  const iprp = findBox(real, meta.payloadStart + 4, meta.end, "iprp")!;
-  const ipco = findBox(real, iprp.payloadStart, iprp.end, "ipco")!;
-  const iloc = findBox(real, meta.payloadStart + 4, meta.end, "iloc")!;
-  const tile = locateIlocExtent(real, iloc, 20002)!;
-
-  const ftypBytes = real.subarray(ftyp.boxStart, ftyp.end);
-  const hdlrBytes = real.subarray(hdlr.boxStart, hdlr.end);
-  const ipcoBytes = real.subarray(ipco.boxStart, ipco.end);
-  const mdatSlice = real.subarray(mdat.boxStart, mdat.end);
-  const tileOffsetInSlice = tile.base + tile.offset - mdat.boxStart;
+  const r = realPieces();
+  const filler = topLevelFiller(opts.topLevelFillerBoxes ?? 0, "free");
 
   const payload =
     opts.kind === "grid"
@@ -233,28 +266,33 @@ function buildDerivedImageFile(opts: {
           ...Array.from({ length: opts.tileRefCount }, () => Buffer.concat([u32(0), u32(0)])),
         ]);
 
+  const ipcoBox = opts.honestCanvasIspe
+    ? box("ipco", r.ipcoChildren, ispeBox(opts.canvasWidth, opts.canvasHeight))
+    : box("ipco", r.ipcoChildren);
+  const derivedProp = opts.honestCanvasIspe ? 5 : 2;
   const assocs = ipma([
-    { id: 3, props: [2] }, // the derived item: the real, honest 1440x960 ispe.
+    { id: 3, props: [derivedProp] },
     { id: 20002, props: [1, 2] },
+    ...(opts.duplicateIpmaEntry ? [{ id: 20002, props: [] }] : []),
   ]);
   const iref = fullbox("iref", 0, 0, dimgRef(3, new Array(opts.tileRefCount).fill(20002)));
   const iinf = fullbox("iinf", 0, 0, u16(2), infe(3, opts.kind), infe(20002, "hvc1"));
 
   function assemble(tileBase: number): Buffer {
     const iloc1 = ilocV1([
-      { id: 20002, method: 0, base: tileBase, offset: 0, length: tile.length },
+      { id: 20002, method: 0, base: tileBase, offset: 0, length: r.tileLength },
       { id: 3, method: 1, base: 0, offset: 0, length: payload.length },
     ]);
     return fullbox(
       "meta",
       0,
       0,
-      hdlrBytes,
+      r.hdlrBytes,
       fullbox("pitm", 0, 0, u16(3)),
       iinf,
       iloc1,
       iref,
-      box("iprp", ipcoBytes, assocs),
+      box("iprp", ipcoBox, assocs),
       box("idat", payload),
     );
   }
@@ -264,10 +302,242 @@ function buildDerivedImageFile(opts: {
   // pass to learn the length, then one real pass with the tile positioned
   // after the real meta, is exact (not just converged).
   const provisionalMeta = assemble(0);
-  const tileBase = ftypBytes.length + provisionalMeta.length + tileOffsetInSlice;
+  const tileBase =
+    r.ftypBytes.length + filler.length + provisionalMeta.length + r.tileOffsetInSlice;
   const metaBytes = assemble(tileBase);
 
-  return Buffer.concat([ftypBytes, metaBytes, mdatSlice]);
+  return Buffer.concat([r.ftypBytes, filler, metaBytes, r.mdatSlice]);
+}
+
+/**
+ * Re-review finding 2: a chain of `depth` well-formed `grid` items, each
+ * referencing the next one `fanout` times, the innermost referencing
+ * `iphone.heic`'s real tile. Nothing here is malformed and every declared
+ * size is the honest 1440x960 of that one tile, so a bound on declared size
+ * — or on one level of tile references — sees a 1.4 MP file while libheif
+ * follows the chain and does `fanout ** depth` real tile decodes.
+ */
+function buildNestedGridFile(depth: number, fanout: number): Buffer {
+  const r = realPieces();
+  const gridIds = Array.from({ length: depth }, (_, i) => 3 + i);
+  const PAYLOAD_BYTES = 12;
+  const payloads = Buffer.concat(
+    gridIds.map(() => Buffer.concat([Buffer.from([0, 1, 0, fanout - 1]), u32(1440), u32(960)])),
+  );
+  const iinf = fullbox(
+    "iinf",
+    0,
+    0,
+    u16(gridIds.length + 1),
+    ...gridIds.map((id) => infe(id, "grid")),
+    infe(20002, "hvc1"),
+  );
+  const iref = fullbox(
+    "iref",
+    0,
+    0,
+    ...gridIds.map((id, i) =>
+      dimgRef(id, new Array(fanout).fill(i === depth - 1 ? 20002 : gridIds[i + 1])),
+    ),
+  );
+  const assocs = ipma([
+    ...gridIds.map((id) => ({ id, props: [2] })),
+    { id: 20002, props: [1, 2] },
+  ]);
+
+  function assemble(tileBase: number): Buffer {
+    return fullbox(
+      "meta",
+      0,
+      0,
+      r.hdlrBytes,
+      fullbox("pitm", 0, 0, u16(3)),
+      iinf,
+      ilocV1([
+        { id: 20002, method: 0, base: tileBase, offset: 0, length: r.tileLength },
+        ...gridIds.map((id, i) => ({
+          id,
+          method: 1,
+          base: 0,
+          offset: i * PAYLOAD_BYTES,
+          length: PAYLOAD_BYTES,
+        })),
+      ]),
+      iref,
+      box("iprp", box("ipco", r.ipcoChildren), assocs),
+      box("idat", payloads),
+    );
+  }
+
+  const provisionalMeta = assemble(0);
+  const metaBytes = assemble(
+    r.ftypBytes.length + provisionalMeta.length + r.tileOffsetInSlice,
+  );
+  return Buffer.concat([r.ftypBytes, metaBytes, r.mdatSlice]);
+}
+
+/**
+ * A spec-shaped HEIF container with no real coded data: enough `ispe`,
+ * `iinf`, `iloc`, `iref` and `idat` for the declared-size pre-filter to form
+ * its whole opinion, and a placeholder `mdat`. That is exactly the right
+ * instrument for the pre-filter, which decides before any byte reaches
+ * libheif — and it means these cases cost no decode time.
+ */
+function buildMetadataOnlyHeif(
+  items: { id: number; type: string; ispe?: [number, number] }[],
+  dimgs: { from: number; to: number[] }[],
+  derivedPayloads: Record<number, Buffer>,
+): Buffer {
+  const sizes: string[] = [];
+  const propIndex = new Map<number, number>();
+  for (const it of items) {
+    if (!it.ispe) continue;
+    const key = it.ispe.join("x");
+    let i = sizes.indexOf(key);
+    if (i < 0) {
+      sizes.push(key);
+      i = sizes.length - 1;
+    }
+    propIndex.set(it.id, i + 1);
+  }
+  const ipcoBox = box(
+    "ipco",
+    ...sizes.map((key) => {
+      const [w, h] = key.split("x").map(Number);
+      return ispeBox(w, h);
+    }),
+  );
+  const assocs = ipma(
+    items.filter((i) => i.ispe).map((i) => ({ id: i.id, props: [propIndex.get(i.id)!] })),
+  );
+  const iinf = fullbox(
+    "iinf",
+    0,
+    0,
+    u16(items.length),
+    ...items.map((i) => infe(i.id, i.type)),
+  );
+  const locs: { id: number; method: number; base: number; offset: number; length: number }[] = [];
+  const idatParts: Buffer[] = [];
+  let offset = 0;
+  for (const id of Object.keys(derivedPayloads).map(Number)) {
+    const p = derivedPayloads[id];
+    locs.push({ id, method: 1, base: 0, offset, length: p.length });
+    idatParts.push(p);
+    offset += p.length;
+  }
+  for (const it of items) {
+    if (!(it.id in derivedPayloads)) {
+      locs.push({ id: it.id, method: 0, base: 600, offset: 0, length: 16 });
+    }
+  }
+  const meta = fullbox(
+    "meta",
+    0,
+    0,
+    fullbox("hdlr", 0, 0, u32(0), asciiBuf("pict"), u32(0), u32(0), u32(0), Buffer.from([0])),
+    fullbox("pitm", 0, 0, u16(items[0].id)),
+    iinf,
+    ilocV1(locs),
+    fullbox("iref", 0, 0, ...dimgs.map((d) => dimgRef(d.from, d.to))),
+    box("iprp", ipcoBox, assocs),
+    box("idat", ...idatParts),
+  );
+  const ftyp = box("ftyp", asciiBuf("mif1"), u32(0), asciiBuf("heic"), asciiBuf("mif1"));
+  return Buffer.concat([ftyp, meta, box("mdat", Buffer.alloc(2048))]);
+}
+
+function gridPayloadBytes(cols: number, rows: number, w: number, h: number): Buffer {
+  return Buffer.concat([Buffer.from([0, 1, rows - 1, cols - 1]), u32(w), u32(h)]);
+}
+
+/** A tiled primary image the way a phone emits one: NxM square tiles. */
+function validTiledGrid(
+  W: number,
+  H: number,
+  tile = 512,
+  extra: { thumbnail?: boolean; halfSizeAux?: boolean } = {},
+): Buffer {
+  const cols = Math.ceil(W / tile);
+  const rows = Math.ceil(H / tile);
+  const items: { id: number; type: string; ispe?: [number, number] }[] = [
+    { id: 1, type: "grid", ispe: [W, H] },
+  ];
+  const tileIds: number[] = [];
+  for (let i = 0; i < cols * rows; i++) {
+    items.push({ id: 100 + i, type: "hvc1", ispe: [tile, tile] });
+    tileIds.push(100 + i);
+  }
+  if (extra.thumbnail) items.push({ id: 90, type: "hvc1", ispe: [512, 384] });
+  if (extra.halfSizeAux) items.push({ id: 91, type: "hvc1", ispe: [W >> 1, H >> 1] });
+  return buildMetadataOnlyHeif(items, [{ from: 1, to: tileIds }], {
+    1: gridPayloadBytes(cols, rows, W, H),
+  });
+}
+
+/**
+ * An ISO 21496-1 / Apple adaptive-HDR container: a `tmap` derived item whose
+ * `dimg` list is *two* entries — the base image and the gain map — each of
+ * which may itself be a tiled grid.
+ */
+function validHdrTmap(W: number, H: number, tile = 512, tiledLayers = true): Buffer {
+  const gw = W >> 1;
+  const gh = H >> 1;
+  if (!tiledLayers) {
+    return buildMetadataOnlyHeif(
+      [
+        { id: 1, type: "tmap", ispe: [W, H] },
+        { id: 2, type: "hvc1", ispe: [W, H] },
+        { id: 3, type: "hvc1", ispe: [gw, gh] },
+      ],
+      [{ from: 1, to: [2, 3] }],
+      {},
+    );
+  }
+  const cols = Math.ceil(W / tile);
+  const rows = Math.ceil(H / tile);
+  const gcols = Math.ceil(gw / tile);
+  const grows = Math.ceil(gh / tile);
+  const items: { id: number; type: string; ispe?: [number, number] }[] = [
+    { id: 1, type: "tmap", ispe: [W, H] },
+    { id: 2, type: "grid", ispe: [W, H] },
+    { id: 3, type: "grid", ispe: [gw, gh] },
+  ];
+  const base: number[] = [];
+  const gain: number[] = [];
+  for (let i = 0; i < cols * rows; i++) {
+    items.push({ id: 100 + i, type: "hvc1", ispe: [tile, tile] });
+    base.push(100 + i);
+  }
+  for (let i = 0; i < gcols * grows; i++) {
+    items.push({ id: 5000 + i, type: "hvc1", ispe: [tile, tile] });
+    gain.push(5000 + i);
+  }
+  return buildMetadataOnlyHeif(
+    items,
+    [{ from: 1, to: [2, 3] }, { from: 2, to: base }, { from: 3, to: gain }],
+    {
+      2: gridPayloadBytes(cols, rows, W, H),
+      3: gridPayloadBytes(gcols, grows, gw, gh),
+    },
+  );
+}
+
+/**
+ * The wall-clock ceiling every HEIC decode must come in under. `decode.ts`
+ * kills the child at 20,000 ms, so 25,000 leaves 5 s of scheduling slop
+ * while still sitting below every unbounded measurement of the shapes below:
+ * 53.3 s and 55.3 s and 126.9 s here, and 36.6 s for the cheapest of them on
+ * the re-review's own run, which is the conservative floor (1.46x). Kept
+ * here rather than imported from `decode.ts` so that raising the production
+ * timeout cannot silently raise what the tests accept.
+ */
+const BOUND_MS = 25_000;
+
+async function timed<T>(work: () => Promise<T>): Promise<{ value: T; ms: number }> {
+  const start = Date.now();
+  const value = await work();
+  return { value, ms: Date.now() - start };
 }
 
 describe("decodeUpload", () => {
@@ -287,13 +557,15 @@ describe("decodeUpload", () => {
   // Review Focus 1: a real HEIC from an iPhone must come out as a jpeg,
   // since nothing downstream renders HEIC. See the report for how this
   // fixture — a genuine HEVC-coded HEIC container, not a re-wrapped
-  // JPEG — was obtained and verified.
+  // JPEG — was obtained and verified. It is also the end-to-end proof that
+  // the child process this round introduced actually works: a wrong module
+  // path, a broken fd-3 protocol or a truncated pipe read all land here.
   it("converts HEIC to jpeg", async () => {
     const result = await decodeUpload(fixture("iphone.heic"));
     expect(result.ok).toBe(true);
     expect(result.ok && result.value.format).toBe("jpeg");
-    expect(result.ok && result.value.width).toBeGreaterThan(0);
-    expect(result.ok && result.value.height).toBeGreaterThan(0);
+    expect(result.ok && result.value.width).toBe(1440);
+    expect(result.ok && result.value.height).toBe(960);
   });
 
   // NFR-3.4's 15MB cap is enforced by Task 10 before this is ever called;
@@ -388,14 +660,31 @@ describe("decodeUpload", () => {
     expect(!result.ok && result.error).toBe("image_too_large");
   });
 
-  // The ceiling above is sharp's, and sharp never sees a HEIC: heic-convert
+  // The ceiling above is sharp's, and sharp never sees a HEIC: libheif
   // decodes the container itself, so the commonest upload format in the app
-  // bypassed the bound entirely. Worse, the allocation is driven straight off
-  // the declared canvas — heic-decode builds a width*height*4 typed array
-  // before libheif decodes anything — so rewriting the extents in the `ispe`
-  // box turns this 200,538-byte fixture into a 1,526 MiB allocation on the
-  // upload request path (NFR-1.5). The container's declared size must
-  // therefore be refused before libheif is handed the bytes.
+  // bypasses that bound entirely. Worse, the allocation is driven straight
+  // off the declared canvas — heic-decode builds a width*height*4 typed
+  // array before libheif decodes anything — so rewriting the extents in the
+  // `ispe` box turns this 200,538-byte fixture into a 1,526 MiB allocation,
+  // and raising a *single byte* of `image_width` asks for 2.6 TB, which
+  // trips V8's `kMaxReasonableBytes` and aborts the process outright: no
+  // `catch` runs, exit 133.
+  //
+  // Both of those now happen inside a child process, so neither can take
+  // the web process down — but the declared size is still refused up front,
+  // because doing so costs 0 ms rather than a process spawn, and because
+  // `image_too_large` is the honest answer for a file whose only problem is
+  // its size.
+  //
+  // The error code is the discriminating assertion, and it does
+  // discriminate: measured with the pre-filter removed, the 20000x20000 file
+  // reports `corrupt_image` (libheif rejects it ~90 ms into the child) and
+  // the one-byte file reports `corrupt_image` too (the child dies on the V8
+  // abort). Fix round 3's `process.memoryUsage().external` assertion was
+  // dropped rather than kept: the allocation it was watching is now in
+  // another process, so neither `external` nor RSS in *this* process can see
+  // it, and an assertion that cannot fail is worse than none (it reads as
+  // coverage).
   it("refuses a heic whose declared canvas exceeds the ceiling", async () => {
     const real = fixture("iphone.heic");
 
@@ -415,30 +704,15 @@ describe("decodeUpload", () => {
       bomb.writeUInt32BE(edge, at);
       bomb.writeUInt32BE(edge, at + 4);
     }
-    const externalBefore = process.memoryUsage().external;
     const result = await decodeUpload(bomb);
-    const allocated = process.memoryUsage().external - externalBefore;
-
     expect(result.ok).toBe(false);
     expect(!result.ok && result.error).toBe("image_too_large");
 
-    // This is the assertion that proves the refusal happened in the right
-    // place. The error code alone would not: heic-convert *also* rejects
-    // this file, but only after allocating the full 1,526 MiB, so a guard
-    // that merely relabelled its failure would leave the memory cost
-    // untouched and keep the code assertion green. Measured, the delta here
-    // is ~0 MiB with the guard and 1,520 MiB without it.
-    expect(allocated).toBeLessThan(64 * 1024 * 1024);
-
-    // And the worst case needs a single byte, and is not survivable at all.
-    // Raising the top byte of `image_width` alone declares a 671,090,080
-    // x 960 canvas, so heic-decode asks for a 2.6 TB typed array and V8
-    // *fatally aborts* the process — "Check failed: change_in_bytes <
-    // kMaxReasonableBytes", exit 133. Not a throw: measured, the `catch`
-    // around `convert()` never runs and the process dies, taking every
-    // in-flight request with it. This assertion is deliberately last, so a
-    // regression trips the cheaper checks above and fails red rather than
-    // killing the test worker.
+    // The single-byte case. Deliberately last: a regression trips the
+    // cheaper check above and fails red first. It is also the one case that
+    // used to be unsurvivable — before the decode moved into a child
+    // process, this killed the test worker, and in production it would have
+    // killed the web process and every in-flight request with it.
     const oneByte = Buffer.from(real);
     oneByte[extents[0]] = 0x28;
     expect(
@@ -449,106 +723,226 @@ describe("decodeUpload", () => {
     expect(!fromOneByte.ok && fromOneByte.error).toBe("image_too_large");
   });
 
-  // Task 9 re-review Finding 1 (critical): a `grid` item's own `ispe` and
-  // its payload's `output_width`/`output_height` can both be set honestly —
-  // matching the real tile and each other — while independently declaring
-  // far more rows/columns than that canvas needs, each one a reference to
-  // the same real tile repeated. Neither the plain-`ispe` bound nor a bound
-  // on the declared canvas sees anything wrong: both read 1,382,400 px, 58x
-  // *under* this app's ceiling. The only observable is wall-clock time:
-  // libheif decodes and discards every referenced tile before noticing the
-  // composited canvas does not match what was signalled, so a 199,280-byte
-  // upload that reports a 1.4MP canvas can cost ~1.08 gigapixels of real
-  // decode work. Measured on this machine, unguarded: the 28x28 (784-tile)
-  // case below took 37-39 seconds at a *normal* 142 MiB peak RSS — so
-  // neither the existing error-code assertion nor the existing memory
-  // assertion would catch a regression here; only timing can.
+  // A derived item carries its own canvas in its own payload, and nothing
+  // requires that canvas to agree with the `ispe` property the same item
+  // also carries. libheif allocates for the payload's value while
+  // compositing, so an `ispe`-honest file can still ask for an enormous
+  // canvas. Measured unguarded: 907 MiB RSS in 972 ms for the `iovl` below,
+  // and — through fix round 3's record budget, which this round deletes —
+  // 614 MiB of RSS *growth in the web process* when 50,000 filler boxes
+  // blinded the check entirely.
   //
-  // Margin: control ~200-300ms, unguarded attack ~37,000-39,000ms (measured
-  // repeatedly on this machine). A 5,000ms threshold sits ~7x below the
-  // unguarded attack time and ~15-20x above the fixed/control time, wide
-  // enough on both sides to not flake while still failing fast if the guard
-  // regresses to the unguarded cost.
-  it("refuses a heic grid whose tile-reference count inflates its declared canvas, without decoding it", async () => {
-    const control = buildDerivedImageFile({
-      kind: "grid",
-      canvasWidth: 1440,
-      canvasHeight: 960,
-      rows: 1,
-      columns: 1,
-      tileRefCount: 1,
-    });
-    const controlStart = Date.now();
-    const controlResult = await decodeUpload(control);
-    const controlMs = Date.now() - controlStart;
-    expect(controlResult.ok).toBe(true);
-    expect(controlResult.ok && controlResult.value.width).toBe(1440);
-    expect(controlResult.ok && controlResult.value.height).toBe(960);
-    expect(controlMs).toBeLessThan(5_000);
+  // Both the `grid` and `iovl` spellings are here because they are separate
+  // box layouts (6.6.2 vs 6.6.3) read by separate functions, and the filler
+  // variant is here because "the check was starved into silence" and "the
+  // check saw nothing wrong" must not be the same outcome.
+  it.each([
+    ["iovl", 20_000, 0],
+    ["iovl", 20_000, 50_000],
+    ["grid", 32_000, 0],
+    ["grid", 32_000, 50_000],
+  ] as const)(
+    "refuses a %s whose own payload declares an over-ceiling %ipx canvas (filler boxes: %i)",
+    async (kind, edge, filler) => {
+      const bomb = buildDerivedImageFile({
+        kind,
+        canvasWidth: edge,
+        canvasHeight: edge,
+        rows: 1,
+        columns: 1,
+        tileRefCount: kind === "iovl" ? 5 : 1,
+        topLevelFillerBoxes: filler,
+      });
+      expect(edge * edge).toBeGreaterThan(MAX_INPUT_PIXELS);
 
-    // Same 1440x960 canvas, same real tile, but declared as a 28x28 grid of
-    // that tile (784 references) instead of 1x1. 28*28*1440*960 =
-    // 1,083,801,600 declared pixels of tile work against this app's 80MP
-    // ceiling.
-    const bomb = buildDerivedImageFile({
-      kind: "grid",
-      canvasWidth: 1440,
-      canvasHeight: 960,
-      rows: 28,
-      columns: 28,
-      tileRefCount: 28 * 28,
-    });
-    expect(28 * 28 * 1440 * 960).toBeGreaterThan(MAX_INPUT_PIXELS);
+      const { value: result, ms } = await timed(() => decodeUpload(bomb));
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.error).toBe("image_too_large");
+      // Refused from the container's own bytes, so no child is ever spawned:
+      // a spawn alone costs ~170 ms, and the unguarded `iovl` path costs
+      // 972-1,399 ms. Measured here: 0-9 ms.
+      expect(ms).toBeLessThan(150);
+    },
+  );
 
-    const bombStart = Date.now();
-    const bombResult = await decodeUpload(bomb);
-    const bombMs = Date.now() - bombStart;
+  // The control for every attack below: a derived `grid` that is entirely
+  // honest — one real tile, a 1x1 grid, a canvas and an `ispe` that both say
+  // 1440x960 — plus a genuinely *large* one, a 3x3 grid of that same real
+  // tile with an `ispe` honestly equal to its 12.4 MP canvas. Both must
+  // decode, and the second is the proof that the bound does not refuse a
+  // legitimately tiled multi-megapixel photo, which is the risk this round's
+  // change actually carries.
+  it(
+    "decodes a legitimately tiled grid, one tile and many",
+    async () => {
+      const single = await decodeUpload(
+        buildDerivedImageFile({
+          kind: "grid",
+          canvasWidth: 1440,
+          canvasHeight: 960,
+          rows: 1,
+          columns: 1,
+          tileRefCount: 1,
+        }),
+      );
+      expect(single.ok).toBe(true);
+      expect(single.ok && single.value.width).toBe(1440);
+      expect(single.ok && single.value.height).toBe(960);
 
-    expect(bombResult.ok).toBe(false);
-    expect(!bombResult.ok && bombResult.error).toBe("image_too_large");
-    expect(bombMs).toBeLessThan(5_000);
-  });
+      const tiled = await decodeUpload(
+        buildDerivedImageFile({
+          kind: "grid",
+          canvasWidth: 3 * 1440,
+          canvasHeight: 3 * 960,
+          rows: 3,
+          columns: 3,
+          tileRefCount: 9,
+          honestCanvasIspe: true,
+        }),
+      );
+      expect(tiled.ok).toBe(true);
+      expect(tiled.ok && tiled.value.width).toBe(4320);
+      expect(tiled.ok && tiled.value.height).toBe(2880);
+      expect(tiled.ok && tiled.value.format).toBe("jpeg");
+    },
+    60_000,
+  );
 
-  // The re-review could not build a well-formed `iovl` (the other derived
-  // image type) to test; this round did. `iovl` shares `grid`'s exact
-  // vulnerability class — its canvas lives in its own payload, independent
-  // of `ispe` — but not its reference-count exploit: libheif enforces its
-  // own internal cap on how many images one overlay may composite (measured
-  // separately: refused, cheaply, above 5 real references), so `iovl`'s
-  // exploitable dimension is its canvas alone. Measured unguarded: an
-  // `ispe`-honest (1440x960) `iovl` whose payload declares a 20000x20000
-  // canvas with 5 real tile references (within libheif's own cap) costs
-  // 907 MiB RSS in 972ms to refuse.
-  it("refuses a heic iovl whose own payload declares a canvas ispe does not", async () => {
-    const control = buildDerivedImageFile({
-      kind: "iovl",
-      canvasWidth: 1440,
-      canvasHeight: 960,
-      tileRefCount: 1,
-    });
-    const controlResult = await decodeUpload(control);
-    expect(controlResult.ok).toBe(true);
-    expect(controlResult.ok && controlResult.value.width).toBe(1440);
-    expect(controlResult.ok && controlResult.value.height).toBe(960);
+  // The core of fix round 4. Four container shapes, all of them under every
+  // declared-size bound this app has, every one of them a *complete* decode
+  // that libheif performs to the end. Three of the four contain no malformed
+  // byte at all:
+  //
+  //   | shape | unbounded wall clock, measured |
+  //   |---|---|
+  //   | 784 references to one real tile, 1440x960 canvas | 53.3 s |
+  //   | the same plus a 3-byte duplicate `ipma` entry | 53.3 s |
+  //   | 50,000 top-level filler boxes before `meta` | 55.3 s |
+  //   | nested grids, depth 2 fanout 57 (3,249 tile decodes) | 126.9 s |
+  //
+  // Fix rounds 1-3 tried to *predict* those costs from the container and
+  // were defeated each time (and the last attempt refused real HDR photos —
+  // see the valid-metadata test below). The bound is now enforcement: the
+  // decode runs in a child process that is SIGKILLed at 20 s. The assertion
+  // is therefore on the **cost**, not the error code — every one of these
+  // shapes returns a plausible error or `ok` without it.
+  //
+  // Run concurrently on purpose. Each child is killed on *wall* clock, so
+  // contention between them cannot extend the bound — and the four children
+  // together are also a check that the parent neither serialises them nor
+  // loses one. `testTimeout` is raised well above `BOUND_MS` so that the
+  // `ms` assertion is the thing that fires, with a diagnosable message,
+  // rather than vitest's default 5,000 ms (which in fix round 3 made the
+  // equivalent assertion unreachable).
+  it(
+    "bounds every heic decode by wall clock, whatever the container declares",
+    async () => {
+      const shapes: [string, Buffer][] = [
+        [
+          "784 tile references",
+          buildDerivedImageFile({
+            kind: "grid",
+            canvasWidth: 1440,
+            canvasHeight: 960,
+            rows: 28,
+            columns: 28,
+            tileRefCount: 28 * 28,
+          }),
+        ],
+        [
+          "784 tile references + ipma divergence",
+          buildDerivedImageFile({
+            kind: "grid",
+            canvasWidth: 1440,
+            canvasHeight: 960,
+            rows: 28,
+            columns: 28,
+            tileRefCount: 28 * 28,
+            duplicateIpmaEntry: true,
+          }),
+        ],
+        [
+          "784 tile references + 50,000 filler boxes",
+          buildDerivedImageFile({
+            kind: "grid",
+            canvasWidth: 1440,
+            canvasHeight: 960,
+            rows: 28,
+            columns: 28,
+            tileRefCount: 28 * 28,
+            topLevelFillerBoxes: 50_000,
+          }),
+        ],
+        ["nested grids, depth 2 fanout 57", buildNestedGridFile(2, 57)],
+      ];
 
-    const bomb = buildDerivedImageFile({
-      kind: "iovl",
-      canvasWidth: 20_000,
-      canvasHeight: 20_000,
-      tileRefCount: 5,
-    });
-    expect(20_000 * 20_000).toBeGreaterThan(MAX_INPUT_PIXELS);
+      // Every one of these is a small file: the cost is in what it asks for,
+      // not in what it carries, so NFR-3.4's byte cap is no defence.
+      for (const [, buf] of shapes) {
+        expect(buf.length).toBeLessThan(1_000_000);
+      }
 
-    const externalBefore = process.memoryUsage().external;
-    const bombResult = await decodeUpload(bomb);
-    const allocated = process.memoryUsage().external - externalBefore;
+      const results = await Promise.all(
+        shapes.map(async ([label, buf]) => {
+          const { value, ms } = await timed(() => decodeUpload(buf));
+          return { label, value, ms };
+        }),
+      );
 
-    expect(bombResult.ok).toBe(false);
-    expect(!bombResult.ok && bombResult.error).toBe("image_too_large");
-    // Unguarded this is ~907 MiB of RSS (not `external`, since libheif's
-    // compositing buffer lives in the wasm heap rather than a JS typed
-    // array) — but the guard refuses before any byte reaches libheif, so no
-    // meaningful allocation should happen on either count.
-    expect(allocated).toBeLessThan(64 * 1024 * 1024);
-  });
+      for (const { label, value, ms } of results) {
+        // A `Result` either way — `decodeUpload` must never throw, and a
+        // killed child must not look like a crash to the caller.
+        expect(value.ok, label).toBe(false);
+        expect(!value.ok && value.error, label).toBe("corrupt_image");
+        expect(ms, `${label} took ${ms}ms`).toBeLessThan(BOUND_MS);
+      }
+    },
+    120_000,
+  );
+
+  // Re-review finding 4, the regression this round's deletion exists to fix.
+  // Fix round 3 bounded *predicted work* as `reference_count x tile pixels`
+  // over every `dimg` list. The ISO 21496-1 / Apple adaptive-HDR gain map is
+  // a `tmap` derived item whose `dimg` list is two entries — the base image
+  // and the gain map — so that arithmetic computed `2 x full resolution` and
+  // refused, as `image_too_large`, exactly the 48 MP / 50 MP / 64 MP photos
+  // `MAX_INPUT_PIXELS` had just been raised to 80 MP to accept. Measured
+  // against fix round 3's code, the five rows marked below returned
+  // `image_too_large`; they must not any more.
+  //
+  // These containers carry no coded data, which is the right instrument:
+  // the declared-size pre-filter decides before a byte reaches libheif, so
+  // its verdict on spec-shaped metadata *is* the accept/refuse outcome. What
+  // is asserted is therefore "not refused for its size", not `ok`.
+  //
+  // Verification gap, carried forward from the re-review and still open: no
+  // genuine iOS 18+ HDR HEIC was obtainable in this environment, so the
+  // `tmap` shape here is built to the standard rather than dumped from a
+  // camera file.
+  it("does not refuse realistic valid container metadata, including HDR gain maps", async () => {
+    const cases: [string, Buffer][] = [
+      ["12MP grid, 512px tiles", validTiledGrid(4032, 3024)],
+      ["48MP grid, 512px tiles", validTiledGrid(8064, 6048)],
+      ["50MP grid, 512px tiles", validTiledGrid(8160, 6144)],
+      ["64MP grid, 512px tiles", validTiledGrid(9248, 6936)],
+      ["48MP grid, 256px tiles (768 tiles)", validTiledGrid(8064, 6048, 256)],
+      [
+        "48MP grid + thumbnail + half-size aux",
+        validTiledGrid(8064, 6048, 512, { thumbnail: true, halfSizeAux: true }),
+      ],
+      ["HDR tmap, 12MP, tiled layers", validHdrTmap(4032, 3024)],
+      ["HDR tmap, 48MP, tiled layers (was refused)", validHdrTmap(8064, 6048)],
+      ["HDR tmap, 50MP, tiled layers (was refused)", validHdrTmap(8160, 6144)],
+      ["HDR tmap, 64MP, tiled layers (was refused)", validHdrTmap(9248, 6936)],
+      ["HDR tmap, 48MP, plain layers (was refused)", validHdrTmap(8064, 6048, 512, false)],
+      ["HDR tmap, 50MP, plain layers (was refused)", validHdrTmap(8160, 6144, 512, false)],
+    ];
+
+    const results = await Promise.all(
+      cases.map(async ([label, buf]) => ({ label, value: await decodeUpload(buf) })),
+    );
+    for (const { label, value } of results) {
+      expect(value.ok ? "ok" : value.error, label).not.toBe("image_too_large");
+    }
+  }, 60_000);
 });
