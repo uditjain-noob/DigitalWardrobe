@@ -591,7 +591,40 @@ the bytes, so `openImage`'s `limitInputPixels` cannot reach it. Measured on this
   included, and on a 1-2 OCPU host the CPU cost is a denial path in its own right.
 
 So: walk the ISOBMFF box tree and refuse an over-limit declared canvas *before* calling
-`heic-convert`, returning `'image_too_large'`. Walk the tree properly — do not scan for the
+`heic-convert`, returning `'image_too_large'`.
+
+**Bound the HEIC decode by ENFORCEMENT, not by prediction — this supersedes the
+work-prediction approach that four review rounds failed to make safe.** Declared *output* size
+is worth checking as a cheap pre-filter (it is predictable, and a real photo's declared size
+is its real size, so it cannot refuse a valid file). Declared *work* is not: predicting
+libheif's decode cost from container metadata means re-implementing libheif's parser, and each
+round of that modelled it better while libheif found another multiplier. Measured, in order:
+bounding sharp's pixels left the HEIC path open; bounding `ispe` left the grid canvas open;
+bounding the canvas left tile count open; bounding tile count left three routes open —
+
+- a 3-byte `ipma` divergence (duplicate entry, or a second `ipma` box) makes the tile size
+  unresolvable, and an unresolvable tile yields *no opinion* rather than a refusal: `ok` after
+  36.6 s;
+- **two well-formed nested grid items, no malformed bytes at all** — a grid whose tiles are
+  themselves grids multiplies real work down the chain while a one-level bound reports only
+  one level. At depth 2, fanout 57 the reported work is 78,796,800, parked deliberately just
+  under an 80,000,000 ceiling, and the request burns **110 seconds** on 197,963 bytes;
+- 50,000 top-level filler boxes before `meta` (400 KB, and libheif does not cap top-level
+  boxes) exhaust the shared record budget, so every signal returns "no opinion" and the file
+  passes through: `ok` after 54 s, and an `iovl` canvas bomb through the same door reaches
+  1.3 GiB RSS.
+
+A prediction bound also *refuses valid files*: applying a tile-count multiplier to every
+`dimg` list hits the ISO 21496-1 / Apple HDR gain map, whose `tmap` item legitimately
+references two full-size images, computing `2 x full resolution` and refusing exactly the
+48 MP, 50 MP and 64 MP photos the ceiling was raised to accept.
+
+So run `heic-convert` in a **child process with a hard wall-clock kill and a
+`--max-old-space-size` cap**. That bounds every container shape, including shapes nobody has
+enumerated, and it converts the uncatchable `SIGABRT` (exit 133) into a dead child rather than
+a dead web process. A timeout or an OOM kill is `'corrupt_image'`; the declared-size
+pre-filter stays and still reports `'image_too_large'`. Do not reintroduce a work-prediction
+signal: it is defeated by inputs that are not malformed, and it refuses real photographs. Walk the tree properly — do not scan for the
 literal `ispe`, which is reachable inside pixel payload and would refuse valid photos (proven:
 a fake `ispe` planted in `mdat` must not change the verdict). A HEIC with no readable canvas
 must still pass through, or valid files break. The test for this must assert the **absence of
