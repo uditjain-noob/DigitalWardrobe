@@ -754,6 +754,16 @@ git commit -m "feat: item and photo tables with transactional item creation"
 >    outbox — atomic by construction, no reconciliation needed. Check whether pg-boss's API
 >    will accept the caller's connection cleanly; do *not* hand-write inserts against its
 >    internal job table to force it, because that couples us to its schema across upgrades.
+>
+>    **Caveat found by Task 10's second re-review, and it is against my own suggestion here:**
+>    moving the enqueue inside the transaction makes every pg-boss failure roll the rows back
+>    *after* `createItemFromPhoto` has already stored the object — and a pg-boss error carries
+>    no Postgres `SQLSTATE`, so `rollbackEvidence()` reads it as ambiguous and keeps the
+>    object. So option 1 trades "a photo stranded `pending`" for "an orphaned object on every
+>    queue failure", which is a worse trade than it looks: the stranded row is visible to a
+>    `photos` query, the orphan is only findable by a prefix diff. If you take option 1,
+>    either teach `rollbackEvidence` that a failure raised by our own code inside the callback
+>    is positive evidence of rollback, or take option 2 instead.
 > 2. **Sweep.** A periodic job that re-enqueues photos left `pending` beyond a threshold.
 >    Strictly more robust than (1) because it also recovers from a worker that died
 >    mid-processing, which no transaction can help with.
