@@ -649,6 +649,35 @@ git commit -m "feat: upload decoding with heic support and rendition rendering"
 
 **Interfaces:**
 - Consumes: `decodeUpload`, `getObjectStore`, `photoKey`, `db`, `enqueueProcessPhoto` (Task 11 — import it; this task's tests stub the queue).
+
+> **This task owns the concurrency cap on HEIC decoding, and it is a blocking requirement, not
+> a nicety.** Task 9 bounds the cost of *one* upload — `heic-convert` runs in a child process
+> with a 20,000 ms `SIGKILL` and a 512 MiB heap cap — but nothing bounds how many children
+> exist at once, and that is now the last open denial path on the upload route. Measured: four
+> concurrent decodes of the trivial 1440x960 fixture hold **551 MiB** combined, and a single
+> large legitimate conversion was observed at **417–1,372 MiB** RSS (512 MiB of V8 heap plus
+> an uncapped WASM heap). Three or four real photos at once therefore exhaust the 2–4 GB host
+> the infrastructure doc specifies, with Postgres co-resident. Add a semaphore limiting
+> concurrent `decodeUpload` calls that spawn a child — a small number, chosen by measuring
+> combined RSS on this host — and make waiters queue rather than fail. Note also that the
+> 20,000 ms per-upload ceiling times Task 16's 200 uploads/hour/account is ~1.1 CPU-hours per
+> hour from one account, so the rate limit and the timeout need to be considered together
+> rather than separately.
+>
+> **Recommended while you are here** (it shrinks the ceiling above): ~60% of a legitimate
+> conversion is `heic-convert`'s pure-JS JPEG encode — 5.8 s of 9.8 s at 78.8 MP — and
+> `render.ts` immediately re-decodes and re-encodes that JPEG. Handing the raw decoded frame
+> to sharp instead would roughly halve the 20,000 ms timeout, and halve the attack surface
+> with it.
+>
+> **Two things Task 9 established that this task must honour.** `decodeUpload` returns
+> `value.buffer`, which for HEIC is *not* the uploaded bytes — heic-convert expands them
+> ~2.93x (measured 200,538 → 588,338). Store `value.buffer`, not `input`: storing the raw HEIC
+> would mean Task 11's worker needs libheif inside sharp, which is the portability problem
+> heic-convert exists to avoid. And set `photos.originalBytes` and `checkCaps({ addingBytes })`
+> from `value.buffer.length`, or the storage cap under-counts every HEIC upload threefold.
+> `DecodedImage.width/height` are pre-rotation values; this task inserts `null` for the photo
+> dimensions, so do not populate them from there.
 - Produces: `createItemFromPhoto(input: { userId: string; bytes: Buffer }): Promise<Result<{ itemId: string; photoId: string }, CreateItemError>>`; `type CreateItemError = 'not_verified' | 'too_large' | 'unsupported_format' | 'corrupt_image' | 'image_too_large' | 'item_cap_reached' | 'storage_cap_reached' | 'rate_limited'`. `items` table: `id`, `userId`, `name` (text null), `primaryPhotoId` (uuid null), `createdAt`. `photos` table: `id`, `userId`, `itemId`, `originalBytes` (integer), `displayBytes` (integer null), `thumbBytes` (integer null), `width` (null), `height` (null), `status` (`'pending' | 'ready' | 'failed'`), `createdAt`.
 
 - [ ] **Step 1: Write the failing test**
