@@ -18,6 +18,73 @@ import { err, ok, type Result } from "../../shared/result";
  */
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
+/** A SQLSTATE: five characters, digits and upper-case letters only. */
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+
+/**
+ * SQLSTATE classes that say "this session went away", not "the server
+ * rejected this transaction". A terminated backend reports 57P01 and a
+ * severed socket reports class 08, and neither tells us whether a COMMIT
+ * already in flight became durable first — so neither is evidence of
+ * rollback.
+ */
+const SESSION_LOSS_CLASSES = new Set(["08", "57"]);
+
+/**
+ * Returns the SQLSTATE of a server-reported failure in `error`'s cause chain,
+ * or `null` if there is no positive evidence that the server rejected the
+ * transaction.
+ *
+ * This is the whole authorisation for the compensating delete in
+ * `createItemFromPhoto`, so what counts as evidence is deliberately narrow.
+ * A link qualifies when it looks like a `pg` `DatabaseError` built from a
+ * real `ErrorResponse` packet:
+ *
+ * - a string `severity`, which is pg's `S` field. Only a server error has
+ *   one, which is what keeps a Node `Error` whose `code` happens to be
+ *   five upper-case characters (`EPIPE`) from reading as a SQLSTATE;
+ * - a `code` of SQLSTATE shape whose class is not a session-loss class;
+ * - a `severity` that is not `FATAL`/`PANIC`. pg drops the protocol's
+ *   non-localised `V` field and keeps only the localised `S`, so this test is
+ *   locale-dependent — but it fails in the safe direction (an unrecognised
+ *   spelling keeps the object) and the codes that actually arrive as FATAL
+ *   are in class 57 anyway, which the class test already excludes.
+ *
+ * Measured against the real Postgres in this repo (`pg` 8.23.1, Drizzle
+ * 0.45.4), which is what each clause is calibrated on:
+ *
+ * | failure | escaping chain | verdict |
+ * |---|---|---|
+ * | `BEFORE INSERT` trigger raising | `DrizzleQueryError` → `DatabaseError` P0001 ERROR | evidence |
+ * | unique violation | → `DatabaseError` 23505 ERROR | evidence |
+ * | deferred constraint failing *at* COMMIT | "Failed query: commit" → `DatabaseError` 23505 ERROR, rows gone | evidence |
+ * | backend terminated mid-transaction | "Failed query: rollback" → plain `Error: Client has encountered a connection error and is not queryable`, **no SQLSTATE in the chain** | none |
+ * | acknowledgement lost after COMMIT | `Error: Connection terminated unexpectedly` | none |
+ *
+ * The chain walk is bounded because a cause chain can be cyclic.
+ */
+function rollbackEvidence(error: unknown): string | null {
+  let current = error;
+  for (let depth = 0; current instanceof Error && depth < 10; depth++) {
+    const { code, severity } = current as Error & {
+      code?: unknown;
+      severity?: unknown;
+    };
+    if (
+      typeof severity === "string" &&
+      severity !== "FATAL" &&
+      severity !== "PANIC" &&
+      typeof code === "string" &&
+      SQLSTATE.test(code) &&
+      !SESSION_LOSS_CLASSES.has(code.slice(0, 2))
+    ) {
+      return code;
+    }
+    current = current.cause;
+  }
+  return null;
+}
+
 export type CreateItemInput = {
   userId: string;
   bytes: Buffer;
@@ -67,8 +134,10 @@ export type CreateItemError =
  *
  * The failure directions that follow from that order: nothing before step 7
  * can leave a row behind, and the only step that can leave an object behind
- * is step 7 — so step 7 deletes the object it was given if, and only if, it
- * can confirm that it did not commit.
+ * is step 7 — so step 7 deletes the object it was given only when the
+ * database has positively reported that it rejected the transaction. Any
+ * other failure keeps the object: see the `catch` below for why absence of
+ * evidence has to cost an orphan rather than a photograph.
  */
 export async function createItemFromPhoto(
   input: CreateItemInput,
@@ -157,44 +226,74 @@ export async function createItemFromPhoto(
     });
   } catch (error) {
     // A rejected `db.transaction` does *not* mean the transaction rolled
-    // back. Postgres commits and then acknowledges; if the connection dies
-    // in between — a terminated backend, a restart, an OOM kill, none of
-    // them exotic on the single box the infrastructure doc describes, where
-    // Postgres shares memory with the image decoder — the rows are durable
-    // and the client is told "Connection terminated unexpectedly". Deleting
-    // the object on that path destroys the user's only copy of their photo
-    // and leaves a committed row pointing at nothing, which is exactly the
-    // state NFR-5.2 forbids and worse than the orphan it was avoiding.
+    // back, and the three states are not two. Postgres commits and *then*
+    // acknowledges, so a failure here is one of:
     //
-    // So: confirm the row is absent before deleting. One indexed read on a
-    // path that has already failed.
-    const rowLanded = await db
-      .select({ id: photos.id })
-      .from(photos)
-      .where(eq(photos.id, photoId))
-      .then(
-        (rows) => rows.length > 0,
-        // If even this read fails we cannot tell, so assume it landed. The
-        // asymmetry is the whole point: an orphaned object is recoverable
-        // (and costs the operator a few megabytes), a deleted original is
-        // not recoverable at all.
-        () => true,
-      );
+    //   (a) the server rejected the transaction — it really did roll back;
+    //   (b) the rows are durable and only the acknowledgement was lost;
+    //   (c) a COMMIT is in flight, outcome not yet decided.
+    //
+    // Only (a) may delete the object. (b) and (c) must keep it, because
+    // deleting there leaves a committed row pointing at nothing — the state
+    // NFR-5.2 forbids, and strictly worse than the orphan the delete exists
+    // to avoid.
+    //
+    // Asking the database "is the row there?" cannot separate (a) from (c):
+    // measured on this project's Postgres, `transaction_isolation` is
+    // `read committed`, so a probe on another pooled connection reads an
+    // in-flight COMMIT as *absent* — confidently, and wrongly. (The
+    // re-review reproduced exactly that: `photos=1, objects=0`.)
+    //
+    // So the authorisation comes from the error instead, and the default is
+    // inverted: delete only on **positive evidence of rollback**, which is a
+    // server `ErrorResponse` carrying a SQLSTATE. Absence of evidence then
+    // costs an orphaned object, which is recoverable, instead of a
+    // photograph, which is not. What that trades away, measured: a backend
+    // terminated mid-transaction (the commonest real rejection) reaches us as
+    // a bare `Client has encountered a connection error and is not queryable`
+    // with no SQLSTATE anywhere in the chain, so that case now leaves an
+    // orphan where the old probe deleted correctly. The orphan sweep is
+    // Task 11's.
+    const rollback = rollbackEvidence(error);
 
-    if (!rowLanded) {
+    // Kept as a veto, not as the authorisation. It is the only check that
+    // looks at durable state rather than at an error shape, it costs one
+    // indexed read on a path that has already failed, and it covers the case
+    // where the SQLSTATE reasoning above turns out to be wrong about some
+    // code. A probe that cannot run resolves to "may have landed", so a
+    // database that has become unreachable — or a connection acquisition that
+    // hits `connectionTimeoutMillis` — keeps the object too.
+    const rowLanded =
+      rollback === null
+        ? true
+        : await db
+            .select({ id: photos.id })
+            .from(photos)
+            // Scoped by `userId` as well as by id, per CLAUDE.md's
+            // one-boundary rule. Redundant in fact — `photoId` came from
+            // `randomUUID()` a few statements above, so no other user's row
+            // can carry it — and that is the point: the convention stays
+            // mechanical rather than argued.
+            .where(and(eq(photos.id, photoId), eq(photos.userId, input.userId)))
+            .then(
+              (rows) => rows.length > 0,
+              () => true,
+            );
+
+    if (rollback !== null && !rowLanded) {
       // Nothing references the object and nothing ever will, so delete it —
       // but never at the cost of the real error: a failing delete leaves one
       // orphaned object, while letting its rejection escape would replace the
       // diagnosable cause with a storage error from the cleanup path.
       //
-      // What the orphan actually costs, since the comment here used to have
-      // this backwards: it is *not* charged to the user. Task 13 sums
+      // What an orphan actually costs, since the comment here once had it
+      // backwards: it is *not* charged to the user. Task 13 sums
       // `originalBytes + displayBytes + thumbBytes` over the user's `photos`
       // rows, so an object with no row is invisible to `checkCaps` and shows
       // up only on the operator's object-storage bill. The only handle on it
       // is a key containing a `photoId` no row will ever have, so finding one
       // means listing `users/{userId}/photos/` and diffing against
-      // `photos.id` — which no task owns today.
+      // `photos.id` — which is what Task 11's sweep does.
       await store.delete([key]).catch(() => {});
     }
 

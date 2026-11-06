@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
+import type { Pool } from "pg";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -431,6 +432,228 @@ describe("createItemFromPhoto", () => {
     // nothing scheduled — the stranded-`pending` gap, which is Task 11's.
     expect(enqueued).toHaveLength(0);
   });
+
+  it("leaves an orphaned object when the transaction's backend is terminated", async () => {
+    // The price of the inversion, asserted rather than asserted-about. A
+    // terminated backend is the commonest real transaction rejection — a
+    // Postgres restart, an OOM kill on the one box where Postgres shares
+    // memory with the image decoder — and measured here, the error that
+    // escapes Drizzle on that path is "Failed query: rollback" wrapping a
+    // bare `Client has encountered a connection error and is not queryable`,
+    // with **no SQLSTATE anywhere in the chain**. The server did roll back,
+    // and the client cannot prove it did, so the object stays.
+    //
+    // That is a deliberate trade and this test is its receipt: one orphaned
+    // object per occurrence, recoverable by Task 11's sweep, instead of a
+    // probe that answers the same question confidently and is wrong whenever
+    // a COMMIT was in flight (see the next two tests). It is also the case
+    // the old row probe got *right*, so it is exactly what the inversion
+    // costs.
+    const userId = await userWithCleanup("terminated@b.com");
+    const pool = db.$client as Pool;
+
+    const realTransaction = db.transaction.bind(db);
+    const txSpy = vi
+      .spyOn(db, "transaction")
+      .mockImplementationOnce(async (...args: Parameters<typeof db.transaction>) => {
+        const [callback, ...rest] = args;
+        return realTransaction(async (tx) => {
+          const pid = (await tx.execute(sql`select pg_backend_pid() as pid`)).rows[0]
+            .pid;
+          const value = await callback(tx);
+          // From a different connection, so the kill itself survives.
+          const killer = await pool.connect();
+          await killer.query(`select pg_terminate_backend(${pid})`);
+          killer.release();
+          // One more statement on the dead session, which is what turns the
+          // termination into a rejected transaction.
+          await tx.execute(sql`select 1`);
+          return value;
+        }, ...rest);
+      });
+
+    try {
+      const error = await rejection(
+        createItemFromPhoto({ userId, bytes: fixture("upright.jpg") }),
+      );
+      expect(causeChain(error)).toMatch(/not queryable|terminating connection/);
+    } finally {
+      txSpy.mockRestore();
+    }
+
+    // Rolled back, as Postgres always does for a session it tears down.
+    expect(await db.select().from(items)).toHaveLength(0);
+    expect(await db.select().from(photos)).toHaveLength(0);
+    // And the object is still there: the orphan. `afterEach` sweeps it, the
+    // way Task 11 will.
+    expect(await store.list(`users/${userId}/`)).toHaveLength(1);
+  }, 30_000);
+
+  it("keeps the stored original when the probe cannot reach the database", async () => {
+    // Re-review finding 6: the compensating delete's probe needs a *second*
+    // pooled connection while the first is being torn down, and pg's
+    // `connectionTimeoutMillis` used to be undefined, i.e. "wait forever".
+    // `src/db/index.ts` now bounds it — and this is the other half of that
+    // change: the timeout has to resolve to the *safe* branch. A probe that
+    // cannot answer means "the row may have landed", so the object stays and
+    // Task 11's sweep deals with it.
+    //
+    // The transport is stubbed for the probe's statement only, with the error
+    // pg actually raises when an acquisition times out. The transaction runs
+    // on a checked-out client (`pool.connect`), so it is untouched; this is
+    // the same technique as the object-store failure above, one layer below
+    // the boundary under test.
+    const userId = await userWithCleanup("probefails@b.com");
+    const pool = db.$client as Pool;
+    const realQuery = pool.query.bind(pool);
+    const querySpy = vi
+      .spyOn(pool, "query")
+      .mockImplementation((...args: Parameters<typeof pool.query>) => {
+        const first = args[0] as string | { text?: string };
+        const text = typeof first === "string" ? first : (first?.text ?? "");
+        if (/^select .* from "photos"/.test(text)) {
+          return Promise.reject(
+            new Error("timeout exceeded when trying to connect"),
+          );
+        }
+        return realQuery(...(args as Parameters<typeof realQuery>));
+      });
+
+    await db.execute(sql`
+      create or replace function wardrobe_test_fail_insert() returns trigger as $$
+      begin raise exception 'insert refused by test trigger'; end
+      $$ language plpgsql
+    `);
+    await db.execute(
+      sql`create trigger wardrobe_test_fail_items before insert on items for each row execute function wardrobe_test_fail_insert()`,
+    );
+
+    try {
+      const error = await rejection(
+        createItemFromPhoto({ userId, bytes: fixture("upright.jpg") }),
+      );
+      // The real cause still escapes: a probe that could not run must not
+      // become the story either.
+      expect(causeChain(error)).toMatch(/insert refused by test trigger/);
+      expect(causeChain(error)).not.toMatch(/timeout exceeded/);
+    } finally {
+      querySpy.mockRestore();
+      await db.execute(sql`drop trigger wardrobe_test_fail_items on items`);
+      await db.execute(sql`drop function wardrobe_test_fail_insert()`);
+    }
+
+    // The transaction really did roll back, and the object was kept anyway.
+    // That is the trade: an orphan, which Task 11 can sweep, rather than a
+    // delete decided on a question nobody could answer.
+    expect(await db.select().from(photos)).toHaveLength(0);
+    expect(await store.list(`users/${userId}/`)).toHaveLength(1);
+  });
+
+  it("keeps the stored original when the row landed despite a SQLSTATE failure", async () => {
+    // The row probe's own case, and the only thing that keeps it from being
+    // decorative. The compensating delete is authorised by positive rollback
+    // evidence — a server `ErrorResponse` carrying a SQLSTATE — and every
+    // real shape measured for this project pairs such a SQLSTATE with an
+    // actually-rolled-back transaction. This test asserts what happens when
+    // that reasoning is wrong anyway: the error says "the server rejected
+    // this", the row is nevertheless there, and the bytes must survive.
+    //
+    // Deliberately synthetic, and said plainly: no real failure produces this
+    // combination today, which is exactly why the SQLSTATE check cannot be
+    // the only gate. The probe is the backstop for the SQLSTATE this project
+    // has not met yet.
+    const userId = await userWithCleanup("landed-sqlstate@b.com");
+
+    const realTransaction = db.transaction.bind(db);
+    const txSpy = vi
+      .spyOn(db, "transaction")
+      .mockImplementationOnce(async (...args: Parameters<typeof db.transaction>) => {
+        await realTransaction(...args);
+        // Shaped like what `pg` builds from a real `ErrorResponse`: a
+        // localised `severity` plus a SQLSTATE. See `rollbackEvidence`.
+        throw Object.assign(new Error("duplicate key value"), {
+          severity: "ERROR",
+          code: "23505",
+        });
+      });
+
+    try {
+      const error = await rejection(
+        createItemFromPhoto({ userId, bytes: fixture("upright.jpg") }),
+      );
+      expect(causeChain(error)).toMatch(/duplicate key value/);
+    } finally {
+      txSpy.mockRestore();
+    }
+
+    const [photo] = await db.select().from(photos);
+    const key = photoKey(userId, photo.id, "original");
+    expect(await store.list(`users/${userId}/`)).toEqual([key]);
+  });
+
+  it("keeps the stored original when a COMMIT is still in flight", async () => {
+    // Re-review finding 1, and the reason the compensating delete is
+    // authorised by the *error* rather than by a row probe. "Committed" and
+    // "acknowledged" are not the only two states: there is a third, COMMIT
+    // issued and not yet decided, and at `read committed` — which is what
+    // this project's Postgres reports — a probe on another pooled connection
+    // reads that as *absent*. It then answers confidently and wrongly, and
+    // the old guard deleted the photo: the re-review reproduced
+    // `photos=1, objects=0`, a committed row pointing at nothing.
+    //
+    // Reproduced here the way the re-review reproduced it: the real
+    // transaction is left running with a delay in front of its COMMIT, so the
+    // window is wide open when the client gives up. Nothing about the
+    // database is mocked — the rows asserted below are real committed rows,
+    // committed *after* the catch has already run.
+    const userId = await userWithCleanup("inflight@b.com");
+
+    // 500 ms, as the re-review used: the probe's first acquisition of a fresh
+    // pooled connection costs ~14 ms on this machine, so without a delay the
+    // probe loses the race and the test would pass for the wrong reason.
+    const COMMIT_DELAY_MS = 500;
+    const realTransaction = db.transaction.bind(db);
+    let committing: Promise<unknown> | null = null;
+
+    const txSpy = vi
+      .spyOn(db, "transaction")
+      .mockImplementationOnce(async (...args: Parameters<typeof db.transaction>) => {
+        const [callback, ...rest] = args;
+        committing = realTransaction(async (tx) => {
+          const value = await callback(tx);
+          // Still inside the transaction: the rows are written and the COMMIT
+          // has not been issued yet.
+          await tx.execute(sql`select pg_sleep(${COMMIT_DELAY_MS / 1000})`);
+          return value;
+        }, ...rest);
+        // Long enough for the inserts to be on the wire, short enough that
+        // the transaction above is nowhere near its COMMIT.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        throw new Error("Connection terminated unexpectedly");
+      });
+
+    try {
+      const error = await rejection(
+        createItemFromPhoto({ userId, bytes: fixture("upright.jpg") }),
+      );
+      expect(causeChain(error)).toMatch(/Connection terminated unexpectedly/);
+    } finally {
+      txSpy.mockRestore();
+    }
+
+    // The transaction the caller abandoned goes on to commit, which is the
+    // whole point of the case.
+    await committing;
+    const [item] = await db.select().from(items);
+    const [photo] = await db.select().from(photos);
+    expect(item.primaryPhotoId).toBe(photo.id);
+
+    // And the bytes are still there. With the delete authorised by a row
+    // probe instead of by positive rollback evidence, this list is empty.
+    const key = photoKey(userId, photo.id, "original");
+    expect(await store.list(`users/${userId}/`)).toEqual([key]);
+    expect((await storedBytes(key)).length).toBe(photo.originalBytes);
+  }, 30_000);
 
   it("surfaces the insert failure even if the compensating delete also fails", async () => {
     // The cleanup must never become the story. If the delete throws too, the

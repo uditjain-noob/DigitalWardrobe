@@ -525,19 +525,22 @@ function validHdrTmap(W: number, H: number, tile = 512, tiledLayers = true): Buf
 }
 
 /**
- * The wall-clock ceiling every HEIC decode must come in under. `decode.ts`
- * kills the child at 20,000 ms, so 25,000 leaves 5 s of scheduling slop
- * while still sitting below every unbounded measurement of the shapes below:
- * 53.3 s and 55.3 s and 126.9 s here, and 36.6 s for the cheapest of them on
- * the re-review's own run, which is the conservative floor (1.46x). Kept
- * here rather than imported from `decode.ts` so that raising the production
- * timeout cannot silently raise what the tests accept.
+ * What `decode.ts`'s `HEIC_TIMEOUT_MS` is expected to be: the wall clock at
+ * which a HEIC decode child is `SIGKILL`ed.
+ *
+ * Deliberately a literal rather than an import, so that raising the
+ * production timeout cannot silently raise what the tests accept — and the
+ * batch test below now pins this value from *both* sides, because a ceiling
+ * alone did not actually do that. Re-review finding 4, measured: with a
+ * one-sided allowance of 80,000 ms the whole file went green on
+ * `HEIC_TIMEOUT_MS = 30_000`, a 50% raise of the production kill timer.
  */
-const BOUND_MS = 25_000;
+const HEIC_TIMEOUT_MS_EXPECTED = 20_000;
 
 /**
  * How many HEIC decodes `decode.ts` lets run at once (Task 10). Deliberately
- * a literal rather than an import, for the same reason as `BOUND_MS`: raising
+ * a literal rather than an import, for the same reason as
+ * `HEIC_TIMEOUT_MS_EXPECTED`: raising
  * the production limit must not silently raise what these tests accept. If
  * production's limit is ever *lowered* below this, the wall-clock test's
  * allowance becomes too tight and it fails — which is the right direction for
@@ -546,27 +549,41 @@ const BOUND_MS = 25_000;
 const MAX_CONCURRENT_HEIC_DECODES = 2;
 
 /**
- * Slop added *once* to the batch allowance below, not once per wave.
+ * How far *over* its expected duration the batch below may run, added once
+ * rather than once per wave.
  *
- * Measured, because the first review flagged the batch test as sitting at 80%
- * of its allowance and therefore fragile on slower hardware — and the shape of
- * the measurement says otherwise. Four bomb shapes at two slots is two waves,
- * each wave ending in a 20,000 ms `SIGKILL`, so the floor is 40,000 ms of pure
- * *wall clock*: a slower CPU does not lengthen a kill timer. The run measured
- * 40,025 ms, i.e. 25 ms of spawn, fd-3 write and teardown on top of that floor.
- * A machine 25% slower turns that 25 ms into ~31 ms, not into 10,000 ms.
- *
- * So the right correction is not a bigger per-wave multiplier (which would
- * scale the part that does not vary) but a generous additive allowance for the
- * part that does. 30,000 ms is ~1,200x the measured overhead and takes the
- * allowance to `25,000 x 2 + 30,000` = 80,000 ms, i.e. 2.0x the measured
- * batch — while still failing loudly on an unbounded decode: the slowest of
- * these shapes alone measured 126.9 s with nothing bounding it, and removing
- * the kill timeout while keeping the cap runs the batch to roughly 180 s
- * across the two waves, 2.25x the allowance. Verified to discriminate by
- * raising `HEIC_TIMEOUT_MS` to 45,000: the batch then takes ~90 s and fails.
+ * Four bomb shapes at two slots is two waves, each wave ending in a
+ * `HEIC_TIMEOUT_MS_EXPECTED` `SIGKILL`, so the batch's duration is
+ * `2 x 20,000 ms` of pure *wall clock* plus the spawn, fd-3 write and
+ * teardown of four children. A slower CPU does not lengthen a kill timer, and
+ * measurement agrees: the batch comes in at 40.0 s, i.e. ~25 ms of variable
+ * overhead on a 40,000 ms constant, and it stayed there under six concurrent
+ * CPU burners. So the slop is additive — a per-wave multiplier would scale
+ * the part that does not vary — and 10,000 ms is ~400x the measured overhead.
  */
-const BATCH_SLOP_MS = 30_000;
+const BATCH_SLOP_MS = 10_000;
+
+/**
+ * How far *under* its expected duration the batch may come in before the test
+ * calls it suspicious.
+ *
+ * This is the half that was missing, and the reason the file used to tolerate
+ * a 50%-raised production kill timer (re-review finding 4). A ceiling alone
+ * cannot pin a timeout: raising `HEIC_TIMEOUT_MS` makes the batch *slower*,
+ * and an allowance generous enough to be robust is also generous enough to
+ * absorb the raise. Pinning both sides means the batch has to take about its
+ * two waves of kill timer and no more, so the window is
+ * [38,000, 50,000] ms around an expected 40,000 — 1.25x, not 2.0x, and
+ * `HEIC_TIMEOUT_MS = 30_000` now fails it (measured: 60.4 s).
+ *
+ * Only 2,000 ms, because nothing can legitimately make the batch finish
+ * early: every one of these four shapes runs until it is killed (measured
+ * unbounded at 53.3-126.9 s each, the cheapest 36.6 s on the re-review's
+ * machine), so coming in under the floor means either the timeout was lowered
+ * or a shape started failing fast instead of being killed — both of which are
+ * things this test exists to notice.
+ */
+const BATCH_FLOOR_SLOP_MS = 2_000;
 
 async function timed<T>(work: () => Promise<T>): Promise<{ value: T; ms: number }> {
   const start = Date.now();
@@ -575,22 +592,44 @@ async function timed<T>(work: () => Promise<T>): Promise<{ value: T; ms: number 
 }
 
 /**
- * Counts the live HEIC decode children by looking for the only processes on
- * this machine started with a `--max-old-space-size` flag — which is how
- * `decode.ts` spawns them, and nothing else here does.
+ * Counts the live HEIC decode children: direct children of *this* process
+ * whose command line carries the `--max-old-space-size` flag `decode.ts`
+ * spawns them with, and which nothing else here spawns.
  *
  * Counting real operating-system processes is the point: the concurrency cap
  * exists to bound resident memory on a 2-4 GB host, and a test that counted
  * the semaphore's own bookkeeping instead would pass even if the cap were
  * applied to the wrong call.
+ *
+ * Scoped to `pgrep -P ${process.pid}` rather than to `ps -ax`, which is
+ * re-review finding 8 and was a real false failure, not a hypothetical: a
+ * machine-wide `ps | grep` counts *any* process whose argv merely mentions the
+ * flag — including the shell running the command, so appending a leaked-child
+ * check to the same shell command as `npm test` made the suite fail itself
+ * (reproduced deterministically; the re-review's own seventh run came back
+ * 109/110 that way). `decode.ts` spawns with `child_process.spawn` from this
+ * process, so every child it creates is a direct child and nothing is missed
+ * by not walking the tree.
  */
 function liveHeicChildren(): number {
   try {
+    const pids = execFileSync("/bin/sh", ["-c", `pgrep -P ${process.pid} || true`])
+      .toString()
+      .trim()
+      .split(/\s+/)
+      .filter((pid) => /^\d+$/.test(pid));
+    if (pids.length === 0) {
+      return 0;
+    }
+    // `ps -p` on an already-reaped pid is not an error worth distinguishing
+    // from "no match", hence `|| true`: between `pgrep` and here a child may
+    // have exited, and the sampler only ever wants a count.
     const out = execFileSync("/bin/sh", [
       "-c",
-      "ps -axo command= | grep -c '[m]ax-old-space-size' || true",
+      `ps -o command= -p ${pids.join(",")} || true`,
     ]).toString();
-    return Number.parseInt(out.trim(), 10) || 0;
+    return out.split("\n").filter((line) => line.includes("max-old-space-size"))
+      .length;
   } catch {
     return 0;
   }
@@ -895,11 +934,11 @@ describe("decodeUpload", () => {
   // `MAX_CONCURRENT_HEIC_DECODES` slots, two of them queue, so a per-decode
   // elapsed time now includes however long its upload waited for a slot and
   // is no longer the decode's own cost. What is still exactly asserted is the
-  // thing that matters — total work is bounded by (waves x the kill timeout)
-  // plus `BATCH_SLOP_MS`, measured at 40.0 s against an allowance of 80 s,
-  // versus a measured 126.9 s for the slowest of these shapes *alone* when
-  // nothing bounded it (so more than that for the batch, which the cap would
-  // queue as well).
+  // thing that matters — total work is (waves x the kill timeout), asserted
+  // from both sides as a 38-50 s window around an expected 40 s, versus a
+  // measured 126.9 s for the slowest of these shapes *alone* when nothing
+  // bounded it (so more than that for the batch, which the cap would queue as
+  // well).
   it(
     "bounds every heic decode by wall clock, whatever the container declares",
     async () => {
@@ -965,11 +1004,17 @@ describe("decodeUpload", () => {
       }
 
       const waves = Math.ceil(shapes.length / MAX_CONCURRENT_HEIC_DECODES);
-      const allowance = BOUND_MS * waves + BATCH_SLOP_MS;
-      expect(
-        totalMs,
-        `the batch took ${totalMs}ms against an allowance of ${allowance}ms`,
-      ).toBeLessThan(allowance);
+      const expected = HEIC_TIMEOUT_MS_EXPECTED * waves;
+      const floor = expected - BATCH_FLOOR_SLOP_MS;
+      const allowance = expected + BATCH_SLOP_MS;
+      const message = `the batch took ${totalMs}ms against an expected ${expected}ms (window ${floor}-${allowance}ms)`;
+      // Both sides. The ceiling is the bound itself — nothing may run longer
+      // than the kill timer allows. The floor is what makes the ceiling mean
+      // anything: without it, raising the production timeout makes this test
+      // *slower* and still green, which is exactly what the comment on
+      // `HEIC_TIMEOUT_MS_EXPECTED` says the literals exist to prevent.
+      expect(totalMs, message).toBeLessThan(allowance);
+      expect(totalMs, message).toBeGreaterThan(floor);
     },
     150_000,
   );
