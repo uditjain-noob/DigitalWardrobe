@@ -476,7 +476,24 @@ describe("createItemFromPhoto", () => {
       const error = await rejection(
         createItemFromPhoto({ userId, bytes: fixture("upright.jpg") }),
       );
-      expect(causeChain(error)).toMatch(/not queryable|terminating connection/);
+      // All three spellings a terminated backend produces, not two. Which one
+      // arrives is a race between pg marking the client unqueryable and
+      // Drizzle's `ROLLBACK` reaching the wire, and measured over 20 runs
+      // here it is close to a coin flip: 8 `Connection terminated
+      // unexpectedly` against 6 `… is not queryable` in one 14-run sample.
+      // The two-way alternation this used to carry failed the test on roughly
+      // half of all runs — and because this assertion comes first, it masked
+      // the three below, which are the ones that actually pin the orphan.
+      //
+      // The behaviour is identical under every spelling (measured: `items=0
+      // photos=0 objects=1` on all of them), so widening is right and not a
+      // weakening. It still discriminates: each of these is a bare transport
+      // message, so a statement-level failure or any server `ErrorResponse`
+      // fails it — verified by replacing the `pg_terminate_backend` with a
+      // `select 1/0`, which goes red here with `division by zero`.
+      expect(causeChain(error)).toMatch(
+        /not queryable|terminating connection|Connection terminated unexpectedly/,
+      );
     } finally {
       txSpy.mockRestore();
     }

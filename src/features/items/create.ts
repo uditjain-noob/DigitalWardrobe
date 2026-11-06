@@ -27,6 +27,26 @@ const SQLSTATE = /^[0-9A-Z]{5}$/;
  * severed socket reports class 08, and neither tells us whether a COMMIT
  * already in flight became durable first — so neither is evidence of
  * rollback.
+ *
+ * The exclusion is by *class*, and that is load-bearing in a way worth
+ * spelling out, because class 57 is not only session loss. It also holds
+ * **57014** — `canceling statement due to statement timeout`, which is also
+ * what `pg_cancel_backend` produces — and that one *is* a clean server-side
+ * rollback that the compensating delete would be right to act on. Measured
+ * here: `set local statement_timeout = 200` plus `pg_sleep(2)` inside
+ * `db.transaction` escapes as `DatabaseError[severity=ERROR, code=57014]`,
+ * which this class test throws away. So the cost of the coarse exclusion is:
+ * **if anyone ever configures `statement_timeout` (or starts cancelling
+ * backends), every transaction that trips it leaves an orphaned object.**
+ *
+ * That is acceptable only because nothing does today, and that is a
+ * measurement rather than an assumption: this project's Postgres reports
+ * `statement_timeout`, `lock_timeout` and
+ * `idle_in_transaction_session_timeout` all `0`, and no timeout is set
+ * anywhere in the repo or in `docker-compose.yml`. Whoever changes that
+ * should narrow this set to the session-loss members (`57P01`/`57P02`/
+ * `57P03`) at the same time, and they will only know to if this comment says
+ * so.
  */
 const SESSION_LOSS_CLASSES = new Set(["08", "57"]);
 
@@ -46,9 +66,27 @@ const SESSION_LOSS_CLASSES = new Set(["08", "57"]);
  * - a `code` of SQLSTATE shape whose class is not a session-loss class;
  * - a `severity` that is not `FATAL`/`PANIC`. pg drops the protocol's
  *   non-localised `V` field and keeps only the localised `S`, so this test is
- *   locale-dependent — but it fails in the safe direction (an unrecognised
- *   spelling keeps the object) and the codes that actually arrive as FATAL
- *   are in class 57 anyway, which the class test already excludes.
+ *   locale-dependent — but it fails in the safe direction: an unrecognised
+ *   spelling reads as "not FATAL", and the worst that costs is a delete that
+ *   was already authorised by a SQLSTATE outside 08/57.
+ *
+ *   This clause is **not** subsumed by the class test, which an earlier
+ *   version of this comment claimed. Drizzle calls `pool.connect()` *inside*
+ *   `db.transaction`, so a connect-time rejection lands in this `catch`, and
+ *   a bad database name arrives as `DatabaseError[severity=FATAL,
+ *   code=3D000]` — class `3D`, which `SESSION_LOSS_CLASSES` does not exclude.
+ *   Measured. Drop the severity test and that shape starts reading as
+ *   evidence of rollback.
+ *
+ *   What the clause buys, honestly: for every FATAL shape reproducible here
+ *   the delete would in fact have been *correct* — a connect-time FATAL means
+ *   `BEGIN` was never issued, and `57P01`/`25P03` mean the session died before
+ *   COMMIT, so in both the rows are certainly absent. Excluding them costs an
+ *   orphan, not a photograph. The severity that actually earns the exclusion
+ *   is `PANIC`: Postgres turns a failure *after* the commit record into a
+ *   PANIC, so a PANIC is the one severity that can accompany a durable commit.
+ *   `FATAL` rides along with it because a session being torn down cannot be
+ *   asked anything, which is the same reason class 57 is excluded.
  *
  * Measured against the real Postgres in this repo (`pg` 8.23.1, Drizzle
  * 0.45.4), which is what each clause is calibrated on:
@@ -58,7 +96,7 @@ const SESSION_LOSS_CLASSES = new Set(["08", "57"]);
  * | `BEFORE INSERT` trigger raising | `DrizzleQueryError` → `DatabaseError` P0001 ERROR | evidence |
  * | unique violation | → `DatabaseError` 23505 ERROR | evidence |
  * | deferred constraint failing *at* COMMIT | "Failed query: commit" → `DatabaseError` 23505 ERROR, rows gone | evidence |
- * | backend terminated mid-transaction | "Failed query: rollback" → plain `Error: Client has encountered a connection error and is not queryable`, **no SQLSTATE in the chain** | none |
+ * | backend terminated mid-transaction | "Failed query: rollback" → a plain transport `Error`, **no SQLSTATE in the chain**. Three spellings, decided by a race between pg marking the client unqueryable and `ROLLBACK` reaching the wire: `Client has encountered a connection error and is not queryable`, `terminating connection due to administrator command`, `Connection terminated unexpectedly` | none |
  * | acknowledgement lost after COMMIT | `Error: Connection terminated unexpectedly` | none |
  *
  * The chain walk is bounded because a cause chain can be cyclic.
@@ -248,12 +286,59 @@ export async function createItemFromPhoto(
     // inverted: delete only on **positive evidence of rollback**, which is a
     // server `ErrorResponse` carrying a SQLSTATE. Absence of evidence then
     // costs an orphaned object, which is recoverable, instead of a
-    // photograph, which is not. What that trades away, measured: a backend
-    // terminated mid-transaction (the commonest real rejection) reaches us as
-    // a bare `Client has encountered a connection error and is not queryable`
-    // with no SQLSTATE anywhere in the chain, so that case now leaves an
-    // orphan where the old probe deleted correctly. The orphan sweep is
-    // Task 11's.
+    // photograph, which is not.
+    //
+    // What that trades away, enumerated rather than summarised — an earlier
+    // version of this comment named one case, and there are five. Every row
+    // below is a genuine rollback (or a transaction that never began) which
+    // this code now keeps the object for:
+    //
+    //   1. the transaction's backend terminated mid-transaction — a Postgres
+    //      restart, an OOM kill on the one box where Postgres shares memory
+    //      with the image decoder, `pg_terminate_backend`. The common one,
+    //      and the only one that *changed direction* relative to the row
+    //      probe, which got it right. Measured: the escaping chain is
+    //      "Failed query: rollback" wrapping one of three bare transport
+    //      messages (`… is not queryable`, `terminating connection due to
+    //      administrator command`, `Connection terminated unexpectedly`) with
+    //      no SQLSTATE anywhere in it. Pinned by the
+    //      `leaves an orphaned object …` test.
+    //   2. a pool-acquisition timeout inside `db.transaction` — Drizzle calls
+    //      `pool.connect()` there, so `connectionTimeoutMillis` expiring
+    //      under contention lands here as a bare
+    //      `Error: timeout exceeded when trying to connect`, no SQLSTATE.
+    //      `BEGIN` was never issued, so the rows certainly never existed.
+    //      This one is *also* new, and not because of the inversion: before
+    //      `src/db/index.ts` set `connectionTimeoutMillis` the acquisition
+    //      waited instead, eventually got a connection, and the probe then
+    //      answered "absent" correctly. Bounding the wait bought the fix in
+    //      that file and paid for it here, in orphans.
+    //   3. `ECONNREFUSED`, or a connect-time server FATAL such as `3D000`,
+    //      inside `db.transaction` — same shape, same "no `BEGIN`" argument.
+    //      Unchanged in direction: the old probe could not reach the database
+    //      either, so it also kept the object.
+    //   4. `statement_timeout` or `pg_cancel_backend` → `57014`, thrown away
+    //      by the class-57 exclusion. Not reachable today; see
+    //      `SESSION_LOSS_CLASSES` above for why, and for what changing it
+    //      would cost.
+    //   5. a non-database exception thrown inside the callback — programmer
+    //      error only, today. It stops being only that if the
+    //      transactional-outbox note at the end of this function is ever
+    //      acted on: a pg-boss `send` failure inside the transaction is
+    //      exactly this shape — real rollback, no SQLSTATE, orphan every
+    //      time.
+    //
+    // Each costs one object of at most ~2.8 MB on the operator's storage bill,
+    // is invisible to Task 13's cap (which sums `photos` rows), and is swept
+    // by Task 11. Against that: across ~24 probed failure shapes there is no
+    // reachable one where this code deletes a photograph whose rows survived.
+    //
+    // One shape this `catch` cannot see, for completeness: `COMMIT` on an
+    // already-aborted transaction does not reject — Postgres answers
+    // `command: ROLLBACK` — so a callback that swallowed a statement error and
+    // returned normally would make this function return `ok` with no rows at
+    // all, and nothing here would run. Not reachable while the callback above
+    // awaits all three of its statements and catches nothing.
     const rollback = rollbackEvidence(error);
 
     // Kept as a veto, not as the authorisation. It is the only check that
