@@ -202,9 +202,14 @@ decision into a question about money and trust rather than geography.
 
 ### 7.2 What binds, and what does not
 
-Worth knowing before reading prices: **storage is not the constraint.** At roughly 2.3 MB per
-piece across all five stored versions — original, display, thumbnail, cutout, cutout thumbnail
-— the numbers are:
+Worth knowing before reading prices: **storage is not the constraint — but only because of two
+decisions that were measured rather than assumed.** The stored master is downscaled to 2560 px
+on ingest (NFR-3.2; storing raw uploads measured 14.87 MB for a single 12 MP photo), and the
+cutout is WebP-with-alpha rather than PNG (measured 280 KB against PNG's 5.47 MB at 1600 px,
+19.5x). Change either and this section's conclusion stops holding: raw masters put 1,000 pieces
+at 14.5 GB, and PNG cutouts at 7.1 GB, against a free tier of 10 GB. With both, at roughly
+2.3 MB per piece across all five stored versions — original, display, thumbnail, cutout, cutout
+thumbnail — the numbers are:
 
 | Wardrobe | Stored | R2's 10 GB free tier |
 |---|---|---|

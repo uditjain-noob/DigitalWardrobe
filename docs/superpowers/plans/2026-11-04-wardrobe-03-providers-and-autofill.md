@@ -460,7 +460,30 @@ git commit -m "feat: per-capability connection tests with specific reasons and s
 > alpha), or give this task its own alpha-preserving thumbnail path and drop `renderThumbnail`
 > from Consumes. Do not discover this by writing the test and watching the corner pixel come
 > back black.
-- Produces: `normalisePhoto(photoId: string): Promise<void>`; `enqueueNormalisePhoto(photoId: string): Promise<void>`; `trimAndPad(png: Buffer): Promise<Rendition>`; `type PhotoVersion` gains `'cutout' | 'cutoutThumb'`.
+- Produces: `normalisePhoto(photoId: string): Promise<void>`; `enqueueNormalisePhoto(photoId: string): Promise<void>`; `trimAndPad(cutout: Buffer): Promise<Rendition>`; `type PhotoVersion` gains `'cutout' | 'cutoutThumb'`.
+
+> **The cutout is stored as WebP at quality 82 with its alpha channel — not PNG.** FR-4.1
+> requires the alpha channel, not a particular container, and PNG has no lossy mode, which
+> made it the single most expensive thing the app stores. Measured on a 1600 px garment-shaped
+> cutout over photographic content:
+>
+> | encoding | bytes |
+> |---|---|
+> | PNG, compressionLevel 9 (as this plan originally said) | 5,469,260 |
+> | **WebP q82 + alpha** | **280,246** |
+> | WebP lossless + alpha | 1,752,500 |
+> | AVIF q60 + alpha | 772,813 |
+>
+> WebP is **19.5x smaller than PNG with the alpha channel intact**, and q82 is the quality the
+> display rendition already ships at, so this is not a new compromise. It matters because the
+> infrastructure doc budgets 2.3 MB per piece across all five stored versions and concludes
+> from it that object storage is free: with PNG cutouts the real figure measured 7.08 MB, 3.1x
+> over, putting 1,000 pieces at 71% of Cloudflare R2's free tier instead of 22%. With WebP the
+> five-version total lands at ~2.3 MB and the budget holds.
+>
+> This also resolves the `renderThumbnail` collision flagged at this task's `Consumes` line:
+> the cutout thumbnail is a WebP-with-alpha render, so it cannot come from `render.ts`'s
+> JPEG-only path and needs its own encode — which was the choice that note asked for.
 
 - [ ] **Step 1: Write the failing test**
 

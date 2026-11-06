@@ -948,7 +948,12 @@ Expected: FAIL — modules not found.
 
 - [ ] **Step 3: Implement `checkCaps` and `listItems`**
 
-Caps read from `env`, exemption by email membership in `env.CAP_EXEMPT_EMAILS`. Stored bytes are the sum of `originalBytes + displayBytes + thumbBytes` for the user's photos. `listItems` paginates on `(createdAt, id)` as the cursor rather than an offset, so a concurrent insert cannot cause a skip or a repeat. `thumbnailUrl` is the stable route from Task 12, never a signed URL — signed URLs must not enter a cacheable JSON payload.
+Caps read from `env`, exemption by email membership in `env.CAP_EXEMPT_EMAILS`. Stored bytes are the sum of `originalBytes + displayBytes + thumbBytes` for the user's photos
+— **and the cutout versions once plan 3 adds them**, which that plan must extend this sum to
+include. Flagged here because Task 10's review measured the consequence of forgetting: with
+the cutout versions uncounted, an account's real occupancy is several times what `checkCaps`
+believes, so the cap that is "the only thing between open signup and an unbounded bill"
+(CLAUDE.md) would be measuring a fraction of the bill. `listItems` paginates on `(createdAt, id)` as the cursor rather than an offset, so a concurrent insert cannot cause a skip or a repeat. `thumbnailUrl` is the stable route from Task 12, never a signed URL — signed URLs must not enter a cacheable JSON payload.
 
 - [ ] **Step 4: Implement `GET /api/items` and wire the cap check into `createItemFromPhoto`**
 
