@@ -527,6 +527,20 @@ provider.
   signs in on.
 - **NFR-3.2** Uploaded photos are stored at a resolution good enough to view full-screen,
   and are not kept at full original camera resolution.
+
+  *Clarified after Task 10's review, which found the implementation storing raw uploaded
+  bytes.* This and NFR-3.7 are about different things and do not conflict: **NFR-3.2 governs
+  resolution, NFR-3.7 governs which variants exist.** "The original" in NFR-3.7 means the
+  un-normalised version — the one that has not had its background removed — **not** the raw
+  camera file. So the stored master is downscaled on ingest to **2560 px on the long edge**:
+  above the 1600 px display rendition, so it remains a useful master for re-running
+  normalisation without asking the user to re-photograph the garment, and far below camera
+  full resolution. Measured, which is why this needed saying: a 12.2 MP JPEG was being stored
+  at 14.87 MiB, 6.5x the infrastructure doc's entire 2.3 MB per-piece budget for all five
+  versions, putting 1,000 pieces at 14.5 GB against Cloudflare R2's 10 GB free tier where the
+  doc claims 22% used. Downscaling on ingest also decouples the stored size from NFR-3.4's
+  15 MB upload cap, which is what stops a 14 MB HEIC from becoming a ~41 MB stored object
+  after conversion.
 - **NFR-3.3** Thumbnails are generated server-side. Grid views are served thumbnails, not
   downscaled full images.
 - **NFR-3.4** Accepted formats: JPEG, PNG, HEIC/HEIF, and WebP, up to 15 MB per photo.
