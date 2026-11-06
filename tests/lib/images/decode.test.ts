@@ -545,6 +545,29 @@ const BOUND_MS = 25_000;
  */
 const MAX_CONCURRENT_HEIC_DECODES = 2;
 
+/**
+ * Slop added *once* to the batch allowance below, not once per wave.
+ *
+ * Measured, because the first review flagged the batch test as sitting at 80%
+ * of its allowance and therefore fragile on slower hardware — and the shape of
+ * the measurement says otherwise. Four bomb shapes at two slots is two waves,
+ * each wave ending in a 20,000 ms `SIGKILL`, so the floor is 40,000 ms of pure
+ * *wall clock*: a slower CPU does not lengthen a kill timer. The run measured
+ * 40,025 ms, i.e. 25 ms of spawn, fd-3 write and teardown on top of that floor.
+ * A machine 25% slower turns that 25 ms into ~31 ms, not into 10,000 ms.
+ *
+ * So the right correction is not a bigger per-wave multiplier (which would
+ * scale the part that does not vary) but a generous additive allowance for the
+ * part that does. 30,000 ms is ~1,200x the measured overhead and takes the
+ * allowance to `25,000 x 2 + 30,000` = 80,000 ms, i.e. 2.0x the measured
+ * batch — while still failing loudly on an unbounded decode: the slowest of
+ * these shapes alone measured 126.9 s with nothing bounding it, and removing
+ * the kill timeout while keeping the cap runs the batch to roughly 180 s
+ * across the two waves, 2.25x the allowance. Verified to discriminate by
+ * raising `HEIC_TIMEOUT_MS` to 45,000: the batch then takes ~90 s and fails.
+ */
+const BATCH_SLOP_MS = 30_000;
+
 async function timed<T>(work: () => Promise<T>): Promise<{ value: T; ms: number }> {
   const start = Date.now();
   const value = await work();
@@ -872,10 +895,11 @@ describe("decodeUpload", () => {
   // `MAX_CONCURRENT_HEIC_DECODES` slots, two of them queue, so a per-decode
   // elapsed time now includes however long its upload waited for a slot and
   // is no longer the decode's own cost. What is still exactly asserted is the
-  // thing that matters — total work is bounded by (waves x the kill timeout),
-  // measured at 40.0 s against an allowance of 50 s, versus a measured
-  // 126.9 s for the slowest of these shapes *alone* when nothing bounded it
-  // (so more than that for the batch, which the cap would queue as well).
+  // thing that matters — total work is bounded by (waves x the kill timeout)
+  // plus `BATCH_SLOP_MS`, measured at 40.0 s against an allowance of 80 s,
+  // versus a measured 126.9 s for the slowest of these shapes *alone* when
+  // nothing bounded it (so more than that for the batch, which the cap would
+  // queue as well).
   it(
     "bounds every heic decode by wall clock, whatever the container declares",
     async () => {
@@ -941,7 +965,11 @@ describe("decodeUpload", () => {
       }
 
       const waves = Math.ceil(shapes.length / MAX_CONCURRENT_HEIC_DECODES);
-      expect(totalMs, `the batch took ${totalMs}ms`).toBeLessThan(BOUND_MS * waves);
+      const allowance = BOUND_MS * waves + BATCH_SLOP_MS;
+      expect(
+        totalMs,
+        `the batch took ${totalMs}ms against an allowance of ${allowance}ms`,
+      ).toBeLessThan(allowance);
     },
     150_000,
   );

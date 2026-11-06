@@ -1,13 +1,16 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
+import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "../../../src/db";
 import { items, photos, users } from "../../../src/db/schema";
 import { createItemFromPhoto } from "../../../src/features/items/create";
 import { decodeUpload } from "../../../src/lib/images/decode";
+import { renderMaster } from "../../../src/lib/images/render";
 import { getObjectStore, photoKey } from "../../../src/lib/storage";
 import { resetTestDb } from "../../helpers/db";
 
@@ -63,6 +66,25 @@ vi.mock("../../../src/lib/jobs/queue", () => ({
 }));
 
 const store = getObjectStore();
+
+/** The bytes actually sitting in the bucket under `key`. */
+async function storedBytes(key: string): Promise<Buffer> {
+  const response = await fetch(await store.signedGetUrl(key, 60));
+  return Buffer.from(await response.arrayBuffer());
+}
+
+/**
+ * Compares image buffers by digest rather than with `toEqual`.
+ *
+ * Not cosmetic: measured here, a failing `expect(a).toEqual(b)` on two
+ * unequal half-megabyte Buffers sends the deep-equality diff into a loop that
+ * ate 10 minutes of CPU before being killed (plain `assert.deepStrictEqual`
+ * on the same pair was OOM-killed outright). A digest comparison has exactly
+ * the same discriminating power on bytes and fails in one line.
+ */
+function digest(buf: Buffer): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
 
 // NFR-3.4's cap, as the feature reads it. Duplicated as a literal so that
 // changing the production constant has to be a deliberate change here too.
@@ -132,7 +154,15 @@ describe("createItemFromPhoto", () => {
     expect(photo.userId).toBe(userId);
     expect(photo.itemId).toBe(item.id);
     expect(photo.status).toBe("pending");
-    expect(photo.originalBytes).toBe(fixture("upright.jpg").length);
+    // The length of what is actually in the bucket, which is Task 13's whole
+    // interest in this column. Not the upload's length: `original` is a
+    // downscaled master (NFR-3.2), and for this 800x600 fixture the two
+    // happen to come out the same number of bytes, so comparing against the
+    // upload would pass here for the wrong reason. The downscale itself is
+    // asserted in its own test below.
+    expect(photo.originalBytes).toBe(
+      (await storedBytes(photoKey(userId, photo.id, "original"))).length,
+    );
     expect(photo.displayBytes).toBeNull();
     expect(photo.thumbBytes).toBeNull();
     // `DecodedImage.width/height` are pre-rotation, so they are not the
@@ -155,11 +185,50 @@ describe("createItemFromPhoto", () => {
     expect(await store.list(`users/${userId}/`)).toEqual([key]);
 
     // The bytes themselves, not just the key: a `put` of the wrong buffer
-    // would otherwise pass.
+    // would otherwise pass. What belongs there is the master rendition, so
+    // this is pinned against `renderMaster` rather than against the upload.
+    const stored = await storedBytes(key);
+    expect(digest(stored)).toBe(digest((await renderMaster(bytes)).buffer));
+    // And it is genuinely not a passthrough of the upload. This fixture is
+    // small enough that the master comes out the same *length*, which is why
+    // the comparison has to be on the bytes.
+    expect(digest(stored)).not.toBe(digest(bytes));
+
     const response = await fetch(await store.signedGetUrl(key, 60));
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
     expect(response.headers.get("content-type")).toBe("image/jpeg");
   });
+
+  it("stores a downscaled master rather than the full-resolution upload", async () => {
+    // NFR-3.2, as clarified after this task's first review: uploaded photos
+    // are not kept at full camera resolution. `large-15mb.jpg` is 4032x3024
+    // (12.2 MP) and 15,591,647 bytes — 6.5x the infrastructure doc's entire
+    // 2.3 MB per-piece budget for all five stored versions if kept verbatim,
+    // which is what this used to do.
+    const userId = await userWithCleanup("master@b.com");
+    const uploaded = fixture("large-15mb.jpg");
+
+    const result = await createItemFromPhoto({ userId, bytes: uploaded });
+
+    expect(result.ok).toBe(true);
+    const photoId = result.ok ? result.value.photoId : "";
+    const stored = await storedBytes(photoKey(userId, photoId, "original"));
+    const metadata = await sharp(stored).metadata();
+
+    // Downscaled to the master edge, not to the display edge: a master at
+    // 1600 px could not drive a re-run of normalisation at display quality.
+    expect(Math.max(metadata.width ?? 0, metadata.height ?? 0)).toBe(2560);
+    expect(metadata.format).toBe("jpeg");
+
+    // Several times smaller, measured at 7.2x on this machine.
+    expect(stored.length).toBeLessThan(uploaded.length / 4);
+    expect(stored.length).not.toBe(uploaded.length);
+
+    // And `originalBytes` is the stored master's length — Task 13's storage
+    // cap sums this column, so counting the upload instead would charge the
+    // user ~7x what they actually occupy.
+    const [photo] = await db.select().from(photos);
+    expect(photo.originalBytes).toBe(stored.length);
+  }, 30_000);
 
   it("sets the new photo as the item's primary photo", async () => {
     const userId = await userWithCleanup("primary@b.com");
@@ -310,6 +379,59 @@ describe("createItemFromPhoto", () => {
     expect(enqueued).toHaveLength(0);
   });
 
+  it("keeps the stored original when a committed transaction's acknowledgement is lost", async () => {
+    // Postgres commits and *then* acknowledges. If the connection dies in
+    // that window — a terminated backend, a restart, an OOM kill on the one
+    // box where Postgres shares memory with the image decoder —
+    // `db.transaction` rejects with the rows already durable. A `catch` that
+    // deletes unconditionally then destroys the user's only copy of a photo
+    // whose row exists: a committed row pointing at nothing, which is the
+    // exact state NFR-5.2 forbids and strictly worse than the orphan the
+    // cleanup exists to avoid. Without the compensating delete this case is
+    // a harmless orphan; the cleanup is what upgrades it to data loss.
+    //
+    // Reproduced by letting the real transaction run to completion and then
+    // throwing in its place with the message a terminated backend actually
+    // produces. Nothing about the database is mocked — the rows asserted
+    // below are real committed rows in real Postgres.
+    const userId = await userWithCleanup("lostack@b.com");
+
+    const realTransaction = db.transaction.bind(db);
+    const txSpy = vi
+      .spyOn(db, "transaction")
+      .mockImplementationOnce(async (...args: Parameters<typeof db.transaction>) => {
+        await realTransaction(...args);
+        throw new Error("Connection terminated unexpectedly");
+      });
+
+    try {
+      const error = await rejection(
+        createItemFromPhoto({ userId, bytes: fixture("upright.jpg") }),
+      );
+      expect(causeChain(error)).toMatch(/Connection terminated unexpectedly/);
+    } finally {
+      txSpy.mockRestore();
+    }
+
+    // It really did commit: both rows are here, and the item points at the
+    // photo, so this is not a rollback being mistaken for a commit.
+    const [item] = await db.select().from(items);
+    const [photo] = await db.select().from(photos);
+    expect(item.primaryPhotoId).toBe(photo.id);
+    expect(photo.status).toBe("pending");
+
+    // And the photo's bytes are still in the bucket. This is the assertion
+    // the guard exists for: with an unconditional `store.delete([key])` in
+    // the catch, this list is empty and the user's photo is gone for good.
+    const key = photoKey(userId, photo.id, "original");
+    expect(await store.list(`users/${userId}/`)).toEqual([key]);
+    expect((await storedBytes(key)).length).toBe(photo.originalBytes);
+
+    // The call threw before enqueueing, so the photo is left `pending` with
+    // nothing scheduled — the stranded-`pending` gap, which is Task 11's.
+    expect(enqueued).toHaveLength(0);
+  });
+
   it("surfaces the insert failure even if the compensating delete also fails", async () => {
     // The cleanup must never become the story. If the delete throws too, the
     // caller still has to see what actually went wrong — one orphaned object
@@ -337,6 +459,18 @@ describe("createItemFromPhoto", () => {
       const chain = causeChain(error);
       expect(chain).toMatch(/insert refused by test trigger/);
       expect(chain).not.toMatch(/delete is down/);
+
+      // Without this, the test passes with the compensating delete removed
+      // entirely: both assertions above are trivially true when `store.delete`
+      // is never called and the `mockRejectedValueOnce` is never consumed. The
+      // hazard being pinned is "the cleanup was attempted *and* its failure was
+      // swallowed", and that needs the attempt asserted.
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(deleteSpy.mock.calls[0][0]).toEqual([
+        expect.stringMatching(
+          new RegExp(`^users/${userId}/photos/[0-9a-f-]{36}/original$`),
+        ),
+      ]);
     } finally {
       await db.execute(sql`drop trigger wardrobe_test_fail_items on items`);
       await db.execute(sql`drop function wardrobe_test_fail_insert()`);
@@ -347,14 +481,18 @@ describe("createItemFromPhoto", () => {
     expect(await db.select().from(photos)).toHaveLength(0);
   });
 
-  it("stores the converted bytes for a heic upload, not the uploaded bytes", async () => {
-    // `decodeUpload` returns the JPEG `heic-convert` produced, which is
-    // ~2.9x the size of the HEIC that was uploaded. Two things depend on
-    // storing *that* buffer: Task 11's worker renders from the stored
-    // original with sharp, which cannot read HEIC on every platform (the
-    // reason heic-convert exists here at all); and `originalBytes` feeds
-    // Task 13's storage cap, which would under-count every HEIC upload
-    // threefold if it came from the upload's own length.
+  it("stores a master rendered from the converted heic, not from the upload", async () => {
+    // Task 9's fact, still load-bearing: `decodeUpload` returns the JPEG
+    // `heic-convert` produced, and the stored master must be derived from
+    // *that* buffer. Handing sharp the HEIC container instead would need
+    // libheif inside sharp, which is the portability problem heic-convert
+    // exists to avoid — and on this machine it would reject outright.
+    //
+    // What changed in fix round 1: the stored object is no longer the
+    // converted buffer itself but a master rendered from it (NFR-3.2).
+    // `iphone.heic` is 1440x960, below the 2560 px master edge, so this is
+    // the re-encode case rather than the downscale case — measured 588,338
+    // converted bytes down to 326,710 stored.
     const userId = await userWithCleanup("heic@b.com");
     const uploaded = fixture("iphone.heic");
 
@@ -364,27 +502,36 @@ describe("createItemFromPhoto", () => {
     const photoId = result.ok ? result.value.photoId : "";
     const [photo] = await db.select().from(photos);
 
-    const response = await fetch(
-      await store.signedGetUrl(photoKey(userId, photoId, "original"), 60),
-    );
-    const stored = Buffer.from(await response.arrayBuffer());
+    const key = photoKey(userId, photoId, "original");
+    const stored = await storedBytes(key);
 
-    // What was actually stored is the converted JPEG: the stored object
-    // starts with a JPEG SOI marker, not an ISOBMFF `ftyp` box.
+    // JPEG, not the ISOBMFF container that was uploaded.
     expect(stored.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     expect(uploaded.toString("ascii", 4, 8)).toBe("ftyp");
+    const response = await fetch(await store.signedGetUrl(key, 60));
     expect(response.headers.get("content-type")).toBe("image/jpeg");
 
-    // And `originalBytes` is the stored object's length, not the upload's.
+    // Pinned against the decoder and the renderer rather than against
+    // hardcoded byte counts, so this keeps its meaning if `heic-convert` or
+    // sharp ever change their encoder settings. Byte-exact equality with
+    // `renderMaster(converted)` is what proves the derivation chain: the
+    // master came from the HEIC's own decoded pixels and nothing else.
+    const decoded = await decodeUpload(uploaded);
+    expect(decoded.ok).toBe(true);
+    const converted = decoded.ok ? decoded.value.buffer : Buffer.alloc(0);
+    expect(digest(stored)).toBe(digest((await renderMaster(converted)).buffer));
+
+    // The pixels really are the photo's: 1440x960 is `iphone.heic`'s own
+    // size, so the master is not some other image that happens to be a JPEG.
+    const metadata = await sharp(stored).metadata();
+    expect(metadata.width).toBe(1440);
+    expect(metadata.height).toBe(960);
+
+    // `originalBytes` is the stored master's length — neither the upload's
+    // nor the raw conversion's. Task 13's storage cap sums this column.
     expect(photo.originalBytes).toBe(stored.length);
     expect(photo.originalBytes).not.toBe(uploaded.length);
-
-    // Pinned against the decoder itself rather than against a hardcoded
-    // 588,338, so this keeps its meaning if `heic-convert` ever changes its
-    // encoder settings.
-    const decoded = await decodeUpload(uploaded);
-    expect(decoded.ok && decoded.value.buffer.length).toBe(photo.originalBytes);
-    expect(photo.originalBytes).toBeGreaterThan(uploaded.length * 2);
+    expect(photo.originalBytes).not.toBe(converted.length);
   }, 60_000);
 
   it("two concurrent creates for one user both succeed and produce two items", async () => {

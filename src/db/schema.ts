@@ -135,11 +135,14 @@ export const items = pgTable("items", {
  * original is kept either way, so a failed rendition never costs the user
  * their photo.
  *
- * `originalBytes` is the length of the bytes actually *stored*, which for a
- * HEIC upload is the converted JPEG rather than what was uploaded (see
- * `createItemFromPhoto`). `width`/`height` are the photo's post-rotation
- * dimensions and are therefore also the worker's to fill in — the pre-rotation
- * values `decodeUpload` reports would be wrong for every sideways photo.
+ * `originalBytes` is the length of the bytes actually *stored*, which is
+ * never the upload: `original` is a downscaled master, 2560 px on the long
+ * edge, upright and EXIF-free (NFR-3.2, and `renderMaster`). For a HEIC
+ * upload it is rendered from the converted JPEG rather than from the
+ * container (see `createItemFromPhoto`). `width`/`height` are the photo's
+ * post-rotation dimensions and are therefore also the worker's to fill in —
+ * the pre-rotation values `decodeUpload` reports would be wrong for every
+ * sideways photo.
  *
  * `userId` is denormalised onto the photo (it is reachable through `itemId`)
  * so that every ownership check, every storage key and every cap sum reads

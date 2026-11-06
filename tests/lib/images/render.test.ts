@@ -4,13 +4,82 @@ import path from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 
-import { renderDisplay, renderThumbnail } from "../../../src/lib/images/render";
+import {
+  renderDisplay,
+  renderMaster,
+  renderThumbnail,
+} from "../../../src/lib/images/render";
 
 const FIXTURES_DIR = path.join(__dirname, "../../fixtures");
 
 function fixture(name: string): Buffer {
   return readFileSync(path.join(FIXTURES_DIR, name));
 }
+
+describe("renderMaster", () => {
+  // NFR-3.2: the stored master is downscaled on ingest. Asserted as an
+  // interval, not a ceiling, because both directions are mistakes: above
+  // 2560 px it is no longer downscaled, and at or below the 1600 px display
+  // edge it stops being a useful master for re-running normalisation.
+  it("caps the master long edge at 2560px, above the display edge", async () => {
+    const master = await renderMaster(fixture("large-15mb.jpg"));
+
+    expect(Math.max(master.width, master.height)).toBe(2560);
+    const display = await renderDisplay(fixture("large-15mb.jpg"));
+    expect(Math.max(master.width, master.height)).toBeGreaterThan(
+      Math.max(display.width, display.height),
+    );
+  });
+
+  // The whole point of the downscale, stated as a number. The fixture is
+  // 4032x3024 (12.2 MP) and 15,591,647 bytes — its content is synthetic
+  // high-entropy noise, so this is a pessimistic case for compression, and
+  // the margin is still large.
+  it("shrinks a 12 MP upload by several times", async () => {
+    const uploaded = fixture("large-15mb.jpg");
+    const master = await renderMaster(uploaded);
+
+    expect(master.bytes).toBeLessThan(uploaded.length / 4);
+    // And not by discarding the photo: 2560x1920 at JPEG q82 cannot be a
+    // handful of bytes.
+    expect(master.bytes).toBeGreaterThan(500_000);
+  });
+
+  it("does not upscale an upload smaller than the master edge", async () => {
+    const master = await renderMaster(fixture("upright.jpg"));
+
+    expect(master.width).toBe(800);
+    expect(master.height).toBe(600);
+  });
+
+  // The master is what Task 11's worker and plan 3's matting provider read,
+  // so it has to be upright and metadata-free in its own right — a later
+  // rendition cannot recover orientation from EXIF the master no longer has,
+  // and GPS in the master would be GPS in object storage.
+  it("stores the master upright and without EXIF", async () => {
+    const master = await renderMaster(fixture("rotated-90.jpg"));
+    const metadata = await sharp(master.buffer).metadata();
+
+    const input = await sharp(fixture("rotated-90.jpg")).metadata();
+    expect(input.orientation).toBe(6);
+    expect(input.exif).toBeDefined();
+
+    // Orientation 6 on 600x800 raw pixels means the upright photo is 800x600.
+    expect(metadata.width).toBe(800);
+    expect(metadata.height).toBe(600);
+    expect(metadata.orientation).toBeUndefined();
+    expect(metadata.exif).toBeUndefined();
+  });
+
+  it("always reports JPEG", async () => {
+    const master = await renderMaster(fixture("photo.png"));
+
+    expect(master.contentType).toBe("image/jpeg");
+    expect(master.bytes).toBe(master.buffer.length);
+    const metadata = await sharp(master.buffer).metadata();
+    expect(metadata.format).toBe("jpeg");
+  });
+});
 
 describe("renderDisplay / renderThumbnail", () => {
   // Review Focus 1 / NFR-3.5: `rotated-90.jpg` genuinely carries EXIF
