@@ -224,7 +224,13 @@ Grouped by what you are optimising for. **The app wants 4 GB, not 2** — correc
 Task 10 measured the HEIC decoder: one child process at the 80 MP pixel ceiling reaches
 ~1.7 GB RSS on its own (512 MiB of V8 heap plus an *uncapped* WASM heap), and two concurrent
 12 MP decodes — the realistic case — reach 812 MiB combined. With Postgres co-resident, the
-2 GB tiers below leave no headroom for a burst of large uploads. Prefer the 4 GB options; the
+2 GB tiers below leave no headroom for a burst of large uploads. **The decode concurrency
+limit of 2 is per process, and the host budget is what matters:** if the HEIC conversion moves
+into the worker (Task 11 is asked to evaluate exactly that), web plus worker would be four
+children at once — measured 1,313 MiB at 12.4 MP and 3,109 MiB at 49.8 MP, and the second does
+not fit 4 GB with Postgres co-resident. So exactly one process may spawn decode children at a
+time: if the conversion moves to the worker, the web process must stop spawning them, not
+share the work. Prefer the 4 GB options; the
 2 GB ones are listed because they work for JPEG-only use, not because they are sized for this.
 The original estimate of ~2 GB was made before any of this was measured —
 Postgres, Node, and sharp, which spikes while decoding a large photograph.

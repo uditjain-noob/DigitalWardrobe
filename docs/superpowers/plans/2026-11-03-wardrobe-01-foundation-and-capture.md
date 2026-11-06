@@ -773,6 +773,25 @@ git commit -m "feat: item and photo tables with transactional item creation"
 > could no longer return `unsupported_format` / `corrupt_image` from the request. That is a
 > real UX change against a measured performance win: report the trade with numbers and do not
 > make the change unilaterally.
+>
+> **If you do move it, the web process must stop spawning decode children — the two processes
+> may not share the work.** The concurrency limit of 2 is per process, so web plus worker is
+> four children: measured 1,313 MiB at 12.4 MP and 3,109 MiB at 49.8 MP, the latter of which
+> does not fit the 4 GB host with Postgres co-resident. Set pg-boss's own concurrency with
+> that in mind rather than independently of it.
+>
+> **This task also owns reclaiming orphaned photo objects**, which is a *different* gap from
+> the stranded `pending` rows above and needs different machinery. An upload interrupted
+> between the `put` and the commit leaves an object with **no row at all** (measured:
+> `objects: 1, items: 0, photos: 0`), so querying `photos` cannot find it — only listing the
+> `users/{userId}/photos/` prefix and diffing the id segments against
+> `select id from photos where user_id = $1` will. It is also charged to nobody: Task 13 sums
+> `photos` rows, so it never reaches the user's cap and lands on the operator's R2 bill
+> instead. Lower priority than the `pending` sweep because it costs money rather than losing
+> work — but reclaim it **conservatively**: only objects older than a generous threshold, so a
+> sweep can never race an upload that is mid-flight and delete a photo whose row is about to
+> commit. Task 10's critical finding was precisely a cleanup that deleted a photo it should
+> have kept; do not reintroduce it at a different layer.
 
 - [ ] **Step 1: Write the failing test**
 

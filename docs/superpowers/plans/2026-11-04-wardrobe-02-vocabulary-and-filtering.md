@@ -623,6 +623,23 @@ git commit -m "feat: search over names tags and descriptions, bands, facets, and
 **Interfaces:**
 - Consumes: `photos`, `items`, `createItemFromPhoto`'s storage path, `enqueueProcessPhoto`.
 - Produces: `addPhotoToItem(input: { userId: string; itemId: string; bytes: Buffer }): Promise<Result<{ photoId: string }, CreateItemError>>`; `setPrimaryPhoto(input: { userId: string; itemId: string; photoId: string }): Promise<Result<void, 'not_found'>>`; `deletePhoto(input: { userId: string; itemId: string; photoId: string }): Promise<Result<void, 'not_found' | 'last_photo'>>`; `listPhotos(input: { userId: string; itemId: string }): Promise<Result<Array<{ id: string; isPrimary: boolean; status: string }>, 'item_not_found'>>`.
+> **`setPrimaryPhoto` writes `items.primary_photo_id` from user input, and nothing in the
+> database stops it pointing at the wrong photo.** Verified against a fresh migrated database
+> during Task 10's review: `update items set primary_photo_id = <a photo owned by a different
+> user, belonging to a different item>` is **accepted** — no constraint ties the primary
+> photo's owner or item to the item that points at it. Task 10 never writes the column from
+> input, so this task is where it first becomes reachable. Scope the update so a photo can
+> only become primary for the item it belongs to *and* the user who owns both, and test the
+> cross-user and cross-item cases explicitly. (It does not leak today even if set wrongly —
+> Task 12's photo route authorises on `photos.userId` and would refuse rather than serve — so
+> the risk is a broken wardrobe view, not disclosure.)
+>
+> Same review, same place: `photos.status` has **no CHECK constraint** — `status` of
+> `'banana'` inserts fine, because Drizzle's `text(..., { enum })` is a TypeScript-only
+> narrowing that emits no SQL. Task 13 derives "processing" from `status === 'pending'`, so an
+> unexpected value reads silently as "done". Adding the constraint is cheapest here, while you
+> are already migrating this table. `email_tokens.purpose` has the same gap, which makes this
+> a consistent existing choice rather than a regression — fix both or neither, and say which.
 
 - [ ] **Step 1: Write the failing test**
 
