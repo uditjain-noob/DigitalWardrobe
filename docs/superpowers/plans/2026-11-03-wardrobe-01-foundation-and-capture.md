@@ -739,6 +739,41 @@ git commit -m "feat: item and photo tables with transactional item creation"
 - Consumes: `renderDisplay`, `renderThumbnail`, `getObjectStore`, `photoKey`, `photos`.
 - Produces: `enqueueProcessPhoto(photoId: string): Promise<void>`; `processPhoto(photoId: string): Promise<void>`; `startWorker(): Promise<void>`.
 
+> **This task must make it impossible for a photo to stay `pending` forever.** Task 10 found
+> the gap and pinned the current behaviour with a test (`keeps the item when enqueueing the
+> processing job fails`): the upload deliberately succeeds when the enqueue fails, because
+> losing the user's photo over a queue hiccup would be worse — but nothing then re-enqueues
+> it, so the photo is stranded `pending` with its original stored and no renditions, and no
+> plan task owned the recovery. The same stranding happens if the worker dies after dequeue
+> but before it updates the row.
+>
+> Close it one of two ways, and say which and why:
+>
+> 1. **Enqueue inside the transaction.** pg-boss lives in the same Postgres as the data, so
+>    enqueueing in the same Drizzle transaction that inserts the rows is a free transactional
+>    outbox — atomic by construction, no reconciliation needed. Check whether pg-boss's API
+>    will accept the caller's connection cleanly; do *not* hand-write inserts against its
+>    internal job table to force it, because that couples us to its schema across upgrades.
+> 2. **Sweep.** A periodic job that re-enqueues photos left `pending` beyond a threshold.
+>    Strictly more robust than (1) because it also recovers from a worker that died
+>    mid-processing, which no transaction can help with.
+>
+> These are not exclusive and (2) alone is sufficient. Whichever you pick, `processPhoto`
+> must already be idempotent (the plan's own test requires it), which is what makes
+> re-enqueueing safe. Add a test that a stranded `pending` photo is recovered — not merely
+> that the sweep function runs.
+>
+> **Also evaluate here:** moving the HEIC conversion out of the upload request and into this
+> worker. NFR-2.3 is currently exceeded for opt-in full-resolution HEIC (measured 5.94 s at
+> 49.8 MP, 9.28 s at the 80 MP ceiling, against 1.85 s for a phone's default 12.4 MP output).
+> Moving it here fixes that *and* makes it safe to drop `heic-convert`'s redundant pure-JS
+> JPEG encode — ~60% of the conversion cost — in favour of handing the raw decoded frame to
+> sharp, which is unsafe in the web process because it trades a 33 MB JPEG for 315 MB of
+> RGBA. The cost is that format validation stops being synchronous, so `createItemFromPhoto`
+> could no longer return `unsupported_format` / `corrupt_image` from the request. That is a
+> real UX change against a measured performance win: report the trade with numbers and do not
+> make the change unilaterally.
+
 - [ ] **Step 1: Write the failing test**
 
 Call `processPhoto` directly — the handler is tested without running pg-boss.

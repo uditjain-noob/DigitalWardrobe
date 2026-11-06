@@ -495,6 +495,16 @@ provider.
   degrade as the user's vocabulary grows — the cost is in the number of matching items, not
   the number of tag types defined.
 - **NFR-2.3** From choosing a photo to the item existing in the wardrobe: under 5 seconds.
+  *Measured after Task 10, on the development machine, one upload at a time:* JPEG/PNG/WebP
+  are milliseconds; HEIC costs a child-process conversion — 0.46 s at 1.4 MP, **1.85 s at
+  12.4 MP (a phone's default HEIC output, comfortably inside the budget)**, 5.94 s at 49.8 MP,
+  9.28 s at the 80 MP ceiling. So this requirement **holds for default camera output and is
+  exceeded only for opt-in full-resolution HEIC** (a 50 MP Pixel or 48 MP iPhone shooting at
+  full size), where it reaches ~6 s. Recorded as a measured, bounded deviation rather than
+  left to be discovered: the remedy is to move the HEIC conversion to the worker, which also
+  makes `heic-convert`'s redundant pure-JS JPEG encode (~60% of the cost) safe to skip in
+  favour of handing the raw frame to sharp — a win that is unsafe in the web process because
+  it trades a 33 MB JPEG for 315 MB of RGBA. Evaluated in Task 11, which owns the worker.
   Only what is needed to show the item happens inline. Normalisation and thumbnailing
   happen afterwards and never block this.
 - **NFR-2.4** A photo's normalised version is available within 60 seconds of upload at the

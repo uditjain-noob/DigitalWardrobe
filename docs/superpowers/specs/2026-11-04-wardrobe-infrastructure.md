@@ -220,7 +220,13 @@ million free.
 
 ### 7.3 The options
 
-Grouped by what you are optimising for. The app needs ~2 GB of RAM to be comfortable —
+Grouped by what you are optimising for. **The app wants 4 GB, not 2** — corrected after
+Task 10 measured the HEIC decoder: one child process at the 80 MP pixel ceiling reaches
+~1.7 GB RSS on its own (512 MiB of V8 heap plus an *uncapped* WASM heap), and two concurrent
+12 MP decodes — the realistic case — reach 812 MiB combined. With Postgres co-resident, the
+2 GB tiers below leave no headroom for a burst of large uploads. Prefer the 4 GB options; the
+2 GB ones are listed because they work for JPEG-only use, not because they are sized for this.
+The original estimate of ~2 GB was made before any of this was measured —
 Postgres, Node, and sharp, which spikes while decoding a large photograph.
 
 **Free**
