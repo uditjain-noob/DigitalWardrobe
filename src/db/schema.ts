@@ -1,5 +1,6 @@
 // Drizzle table definitions.
 import {
+  type AnyPgColumn,
   customType,
   integer,
   pgTable,
@@ -87,6 +88,79 @@ export const emailTokens = pgTable("email_tokens", {
   purpose: text("purpose", { enum: ["verify", "reset"] }).notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   usedAt: timestamp("used_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/**
+ * One thing the user owns to wear (FR-2.1). Created by the upload itself, so
+ * it starts with no name and gets one later from the review screen or from
+ * autofill — `name` being null is the normal state of a freshly captured
+ * item, not an error.
+ *
+ * `primaryPhotoId` is the photo shown wherever the item appears. It is
+ * nullable and set in the same transaction that inserts the item's first
+ * photo, because the two tables reference each other: an item points at its
+ * primary photo and every photo points at its item. Inserting the item with
+ * a null primary photo, then the photo, then updating the item is what makes
+ * that cycle satisfiable without deferred constraints.
+ */
+export const items = pgTable("items", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  name: text("name"),
+  // The thunk's return type has to be annotated: `photos` is declared below
+  // this table, so TypeScript cannot infer the column type here without
+  // circularity.
+  primaryPhotoId: uuid("primary_photo_id").references(
+    (): AnyPgColumn => photos.id,
+    { onDelete: "set null" },
+  ),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/**
+ * A captured photo of an item, in up to three renditions in object storage
+ * (`original`, `display`, `thumb` — see `photoKey`).
+ *
+ * Only `original` exists when the row is first written: `status` is
+ * `'pending'` and the rendition columns are null until the Task 11 worker
+ * renders them, which is what keeps capture off the 5-second critical path
+ * (NFR-2.3). `status` is `'failed'` if rendering could not complete; the
+ * original is kept either way, so a failed rendition never costs the user
+ * their photo.
+ *
+ * `originalBytes` is the length of the bytes actually *stored*, which for a
+ * HEIC upload is the converted JPEG rather than what was uploaded (see
+ * `createItemFromPhoto`). `width`/`height` are the photo's post-rotation
+ * dimensions and are therefore also the worker's to fill in — the pre-rotation
+ * values `decodeUpload` reports would be wrong for every sideways photo.
+ *
+ * `userId` is denormalised onto the photo (it is reachable through `itemId`)
+ * so that every ownership check, every storage key and every cap sum reads
+ * it from one place without a join.
+ */
+export const photos = pgTable("photos", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  itemId: uuid("item_id")
+    .notNull()
+    .references(() => items.id, { onDelete: "cascade" }),
+  originalBytes: integer("original_bytes").notNull(),
+  displayBytes: integer("display_bytes"),
+  thumbBytes: integer("thumb_bytes"),
+  width: integer("width"),
+  height: integer("height"),
+  status: text("status", { enum: ["pending", "ready", "failed"] })
+    .notNull()
+    .default("pending"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

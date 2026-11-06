@@ -5,6 +5,7 @@ import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 import { err, ok, type Result } from "../../shared/result";
+import { createSemaphore } from "../concurrency/semaphore";
 import { HEIC_CHILD_SOURCE } from "./heic-child";
 import { isPixelLimitError, MAX_INPUT_PIXELS, openImage } from "./open";
 
@@ -154,6 +155,66 @@ const HEIC_TIMEOUT_MS = 20_000;
  * declared-size allocation into a dead child instead of a dead web process.
  */
 const HEIC_HEAP_MB = 512;
+
+/**
+ * How many HEIC decodes may have a child process alive at the same time.
+ *
+ * `HEIC_TIMEOUT_MS` and `HEIC_HEAP_MB` bound *one* decode. They say nothing
+ * about how many decodes exist at once, and the memory is in the children,
+ * so without this the upload route's cost is unbounded in the one dimension
+ * an attacker controls for free: concurrency. Combined child RSS at the
+ * moment of peak, measured on this machine (Node 26.0.0, 8 GB, sampling
+ * `ps -o rss` every 50 ms, no cap in place), on legitimate tiled grids built
+ * from `iphone.heic`'s own real HEVC tile:
+ *
+ * | concurrent | 1.4 MP fixture | 12.4 MP | 49.8 MP | 78.8 MP (ceiling) |
+ * |---|---|---|---|---|
+ * | 1 |   166 MiB |   398 MiB | 1,202 MiB | 1,682 MiB |
+ * | 2 |   340 MiB |   812 MiB | 2,320 MiB | 2,568 MiB |
+ * | 3 |   504 MiB | 1,152 MiB | 2,448 MiB | 2,792 MiB |
+ * | 4 |   647 MiB | 1,744 MiB | 3,109 MiB | 3,166 MiB |
+ *
+ * (Per-child peak *falls* as concurrency rises — 1,682 MiB alone vs 791 MiB
+ * each at four — because the children's peaks stop coinciding once they
+ * contend for 8 cores. The combined column is the one that matters, and it
+ * is still rising.)
+ *
+ * The infrastructure doc specifies a 2-4 GB host with Postgres co-resident,
+ * so three or four concurrent real photos exhaust it. Against that, the cost
+ * of a *low* limit is latency, because waiters queue: the same measurements
+ * give one 12.4 MP decode at 1.85 s and one 49.8 MP at 5.9 s, so at this
+ * limit a burst of four 12 MP uploads finishes its last decode around 3.8 s,
+ * inside NFR-2.3's five seconds, where a limit of 1 would put it at 7.4 s.
+ * Two is the largest limit whose realistic-input row (812 MiB at 12.4 MP,
+ * which is what a phone actually uploads) still fits the small host, and the
+ * smallest that keeps a four-deep burst inside the budget.
+ *
+ * What this does not bound, stated plainly rather than implied: a single
+ * child at the 80 MP pixel ceiling peaks at ~1.7 GB on its own, because
+ * `HEIC_HEAP_MB` caps V8's heap and not libheif's WASM heap. No concurrency
+ * limit above zero fixes that; it argues for the 4 GB end of the host range.
+ * And the limit is per *process*, which is the right scope (a process owns
+ * the children it spawns) but means the web process and a worker process
+ * each get their own allowance. Today only the web process decodes uploads —
+ * Task 11's worker renders the *stored* original, which is already JPEG — so
+ * that is a note for plan 4's cover uploads rather than a present gap.
+ *
+ * The worst case it leaves: a queued upload waits for the slots ahead of it,
+ * and a slot can be held for `HEIC_TIMEOUT_MS`. So a caller who uploads
+ * deliberate 20-second containers can add 20 s of latency for everyone
+ * else's HEIC upload, two slots at a time. That is a fairness problem, not a
+ * memory one, and the fix for it is a per-account bound (Task 16's rate
+ * limit, or a per-account slot) rather than a smaller global limit.
+ */
+const HEIC_DECODE_CONCURRENCY = 2;
+
+/**
+ * The gate itself, module-level so that every caller of `decodeUpload` in a
+ * process shares it. It wraps only the child spawn, so the cheap
+ * declared-size pre-filter still refuses a bomb in 0 ms without waiting for
+ * a slot, and the in-process sharp validation afterwards does not hold one.
+ */
+const heicDecodeSlots = createSemaphore(HEIC_DECODE_CONCURRENCY);
 
 // Every ISOBMFF box is a 4-byte size (counting the header itself) followed by
 // a 4-byte type. A size of 1 means the real size is a 64-bit value sitting
@@ -890,7 +951,10 @@ export async function decodeUpload(
       return err("image_too_large");
     }
 
-    const jpegBuffer = await convertHeicInChild(input);
+    // Queued, not refused, if the slots are full: a slow upload is
+    // acceptable and a refused one loses the user's photo. See
+    // `HEIC_DECODE_CONCURRENCY` for the limit and the measurements behind it.
+    const jpegBuffer = await heicDecodeSlots.run(() => convertHeicInChild(input));
     if (jpegBuffer === null) {
       // A timeout kill, an OOM kill, a V8 fatal abort and a `heic-convert`
       // rejection all arrive here. They are all `corrupt_image`: only the

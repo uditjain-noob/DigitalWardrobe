@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -534,10 +535,42 @@ function validHdrTmap(W: number, H: number, tile = 512, tiledLayers = true): Buf
  */
 const BOUND_MS = 25_000;
 
+/**
+ * How many HEIC decodes `decode.ts` lets run at once (Task 10). Deliberately
+ * a literal rather than an import, for the same reason as `BOUND_MS`: raising
+ * the production limit must not silently raise what these tests accept. If
+ * production's limit is ever *lowered* below this, the wall-clock test's
+ * allowance becomes too tight and it fails — which is the right direction for
+ * that mistake to fail in.
+ */
+const MAX_CONCURRENT_HEIC_DECODES = 2;
+
 async function timed<T>(work: () => Promise<T>): Promise<{ value: T; ms: number }> {
   const start = Date.now();
   const value = await work();
   return { value, ms: Date.now() - start };
+}
+
+/**
+ * Counts the live HEIC decode children by looking for the only processes on
+ * this machine started with a `--max-old-space-size` flag — which is how
+ * `decode.ts` spawns them, and nothing else here does.
+ *
+ * Counting real operating-system processes is the point: the concurrency cap
+ * exists to bound resident memory on a 2-4 GB host, and a test that counted
+ * the semaphore's own bookkeeping instead would pass even if the cap were
+ * applied to the wrong call.
+ */
+function liveHeicChildren(): number {
+  try {
+    const out = execFileSync("/bin/sh", [
+      "-c",
+      "ps -axo command= | grep -c '[m]ax-old-space-size' || true",
+    ]).toString();
+    return Number.parseInt(out.trim(), 10) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 describe("decodeUpload", () => {
@@ -827,13 +860,22 @@ describe("decodeUpload", () => {
   // is therefore on the **cost**, not the error code — every one of these
   // shapes returns a plausible error or `ok` without it.
   //
-  // Run concurrently on purpose. Each child is killed on *wall* clock, so
-  // contention between them cannot extend the bound — and the four children
-  // together are also a check that the parent neither serialises them nor
-  // loses one. `testTimeout` is raised well above `BOUND_MS` so that the
-  // `ms` assertion is the thing that fires, with a diagnosable message,
-  // rather than vitest's default 5,000 ms (which in fix round 3 made the
-  // equivalent assertion unreachable).
+  // Run concurrently on purpose: four bombs arriving together is the shape
+  // this bound exists for, and running them together also checks the parent
+  // loses none of them. `testTimeout` is raised well above the allowance so
+  // that the timing assertion is the thing that fires, with a diagnosable
+  // message, rather than vitest's default 5,000 ms (which in fix round 3
+  // made the equivalent assertion unreachable).
+  //
+  // The assertion is on the *batch*, not on each decode, because Task 10 put
+  // a concurrency cap in front of the child spawn: with four shapes and
+  // `MAX_CONCURRENT_HEIC_DECODES` slots, two of them queue, so a per-decode
+  // elapsed time now includes however long its upload waited for a slot and
+  // is no longer the decode's own cost. What is still exactly asserted is the
+  // thing that matters — total work is bounded by (waves x the kill timeout),
+  // measured at 40.0 s against an allowance of 50 s, versus a measured
+  // 126.9 s for the slowest of these shapes *alone* when nothing bounded it
+  // (so more than that for the batch, which the cap would queue as well).
   it(
     "bounds every heic decode by wall clock, whatever the container declares",
     async () => {
@@ -882,22 +924,26 @@ describe("decodeUpload", () => {
         expect(buf.length).toBeLessThan(1_000_000);
       }
 
-      const results = await Promise.all(
-        shapes.map(async ([label, buf]) => {
-          const { value, ms } = await timed(() => decodeUpload(buf));
-          return { label, value, ms };
-        }),
+      const { value: results, ms: totalMs } = await timed(() =>
+        Promise.all(
+          shapes.map(async ([label, buf]) => ({
+            label,
+            value: await decodeUpload(buf),
+          })),
+        ),
       );
 
-      for (const { label, value, ms } of results) {
+      for (const { label, value } of results) {
         // A `Result` either way — `decodeUpload` must never throw, and a
         // killed child must not look like a crash to the caller.
         expect(value.ok, label).toBe(false);
         expect(!value.ok && value.error, label).toBe("corrupt_image");
-        expect(ms, `${label} took ${ms}ms`).toBeLessThan(BOUND_MS);
       }
+
+      const waves = Math.ceil(shapes.length / MAX_CONCURRENT_HEIC_DECODES);
+      expect(totalMs, `the batch took ${totalMs}ms`).toBeLessThan(BOUND_MS * waves);
     },
-    120_000,
+    150_000,
   );
 
   // Re-review finding 4, the regression this round's deletion exists to fix.
@@ -945,4 +991,57 @@ describe("decodeUpload", () => {
       expect(value.ok ? "ok" : value.error, label).not.toBe("image_too_large");
     }
   }, 60_000);
+
+  // Task 10's blocking requirement. Task 9 bounds *one* decode (a 20 s kill
+  // and a 512 MiB heap cap); nothing bounded how many children existed at
+  // once, and the children are where the memory is. Measured on this machine
+  // with no cap, combined child RSS at the moment of peak:
+  //
+  //   | concurrent decodes | 1.4 MP fixture | 12.4 MP photo | 49.8 MP photo |
+  //   |---|---|---|---|
+  //   | 1 |   166 MiB |   398 MiB | 1,202 MiB |
+  //   | 2 |   340 MiB |   812 MiB | 2,320 MiB |
+  //   | 3 |   504 MiB | 1,152 MiB | 2,448 MiB |
+  //   | 4 |   647 MiB | 1,744 MiB | 3,109 MiB |
+  //
+  // The infrastructure doc specifies a 2-4 GB host with Postgres co-resident,
+  // so the uncapped column reaches it at three or four photos.
+  //
+  // Asserted on real processes rather than on the semaphore's bookkeeping:
+  // the cap has to sit around the actual spawn, and a cap applied to the
+  // wrong call would still satisfy an assertion about its own counter.
+  it(
+    "never runs more than the concurrency cap of heic decode children at once",
+    async () => {
+      const heic = fixture("iphone.heic");
+      const uploads = 8;
+
+      let peak = 0;
+      let sampling = true;
+      const sampler = (async () => {
+        while (sampling) {
+          peak = Math.max(peak, liveHeicChildren());
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      })();
+
+      const results = await Promise.all(
+        Array.from({ length: uploads }, () => decodeUpload(heic)),
+      );
+      sampling = false;
+      await sampler;
+
+      // Waiters queue; they do not fail. A slow upload is acceptable, a
+      // refused one loses the user's photo.
+      for (const result of results) {
+        expect(result.ok).toBe(true);
+        expect(result.ok && result.value.format).toBe("jpeg");
+      }
+      expect(peak).toBeGreaterThan(0);
+      expect(peak, `peak concurrent heic children was ${peak}`).toBeLessThanOrEqual(
+        MAX_CONCURRENT_HEIC_DECODES,
+      );
+    },
+    60_000,
+  );
 });
