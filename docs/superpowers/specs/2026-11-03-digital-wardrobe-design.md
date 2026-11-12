@@ -505,6 +505,19 @@ provider.
   makes `heic-convert`'s redundant pure-JS JPEG encode (~60% of the cost) safe to skip in
   favour of handing the raw frame to sharp — a win that is unsafe in the web process because
   it trades a 33 MB JPEG for 315 MB of RGBA. Evaluated in Task 11, which owns the worker.
+
+  *Task 11 did that evaluation, and the answer is "yes, but it is gated on a storage question
+  this requirement had not asked."* Moving the conversion to the worker roughly halves these
+  times — measured ~0.7 s at 12.4 MP, ~2.7 s at 49.8 MP, ~4.3 s at 78.8 MP — because the raw
+  decoded frame goes straight to sharp, skipping `heic-convert`'s pure-JS JPEG encode, which
+  measured **64%** of the conversion cost. But the upload path cannot render a 2560 px master
+  without decoding, so it would have to **store the raw HEIC** until the worker caught up: up
+  to 15 MB against NFR-3.2's ~2.2 MB per-piece budget, a ~7x overshoot, and **permanent** for
+  any photo that ends `failed`, charged to the user by Task 13's cap. That, and not the loss
+  of a synchronous `corrupt_image` which this requirement did anticipate, is what gates the
+  change. Sequence it: settle what gets stored in the interim, keep the synchronous format
+  sniff and canvas pre-filter (both stay synchronous either way), then move the conversion and
+  re-derive the decode and job concurrency limits together.
   Only what is needed to show the item happens inline. Normalisation and thumbnailing
   happen afterwards and never block this.
 - **NFR-2.4** A photo's normalised version is available within 60 seconds of upload at the
