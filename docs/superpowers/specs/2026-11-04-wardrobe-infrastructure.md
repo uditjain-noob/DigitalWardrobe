@@ -125,6 +125,16 @@ rewrite.
 1. **Split Postgres out to managed, always-on.** Change `DATABASE_URL`. Nothing in the code
    knows. Do this first because it also hands the backup problem to someone whose job it is.
 
+   > **One thing in the code does change its meaning, silently.** Plan 1 Task 11's orphan
+   > sweep protects a photograph by subtracting the storage server's `LastModified` from a
+   > Postgres `xact_start`, and it validates that comparison by measuring clock skew on every
+   > pass. While Postgres runs in a container on this same host the two share a clock
+   > (measured: `clock_timestamp()` and `Date.now()` within ~1 ms of each other, both against
+   > the Docker VM). Moving Postgres to a managed instance makes them two independent clocks,
+   > and the sweep's skew measurement must then cover the Postgres-to-storage pair rather than
+   > the Node-to-storage pair, or it is validating the wrong thing. Check that before taking
+   > this escape hatch.
+
    **One thing does not travel for free.** The schema uses the `citext` extension for
    case-insensitive email uniqueness, and `CREATE EXTENSION` needs a privileged role. That
    is free on the containerised Postgres here, where the bootstrap user is a superuser, but

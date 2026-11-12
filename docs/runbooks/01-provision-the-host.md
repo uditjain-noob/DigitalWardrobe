@@ -191,11 +191,33 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 sudo apt install -y unattended-upgrades
 sudo dpkg-reconfigure -plow unattended-upgrades
 
+# time sync — NOT optional, see below
+sudo apt install -y systemd-timesyncd
+sudo timedatectl set-ntp true
+
 # confirm
 docker --version && free -h && uname -m   # expect aarch64
+timedatectl show -p NTPSynchronized --value   # expect "yes"
 ```
 
 `aarch64` confirms ARM, which is why plan 1 Task 1 builds the image for `linux/arm64`.
+
+**Why time sync is load-bearing here and not just tidiness.** Plan 1 Task 11's orphan sweep
+decides whether an object in the bucket is abandoned by comparing a Postgres timestamp against
+the storage server's `LastModified`. Both of its safety conditions — the 24-hour age filter and
+the open-transaction margin — subtract those two clocks, so **a single skewed clock defeats
+both**, and the thing it would then delete is a photograph whose row is about to commit. The
+sweep therefore measures the disagreement on every pass and refuses to run beyond 15 seconds.
+
+Two consequences for this box:
+
+- Without working time sync you get a **daily failing job and an orphan backlog that never
+  drains**, with the symptom (a failed sweep) appearing nowhere near the cause (a drifting
+  clock). The refusal is the safe direction, but it is silent unless you read the job history.
+- Do **not** assume the S3 protocol catches it for you. SigV4 carries a ±15-minute signing
+  window, but it was measured against Garage accepting requests signed +16 minutes, +60 minutes
+  and **+24 hours** — so a badly skewed clock does not necessarily fail loudly at the protocol
+  layer. Whether Cloudflare R2 enforces the window is untested; do not rely on it either way.
 
 ## 9. Reserve the public IP, or DNS will break
 
