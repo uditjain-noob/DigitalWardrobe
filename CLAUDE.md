@@ -8,9 +8,21 @@ A mobile-first web app: a photographic record of everything you own to wear, so 
 answer questions about your own wardrobe when you are not standing in front of it. Personal
 project, one primary user, open signup.
 
-**Status: plan 1 in progress, subagent-driven.** The app builds and the suite runs against a
-real Postgres and Garage. For how far along it is, read the ledger named below — not this
-file, which has already gone stale once.
+**Status: plan 1 in progress, subagent-driven, aiming at a local milestone.** The app builds
+and the suite runs against a real Postgres and Garage. For how far along it is, read the
+ledger named below — not this file, which has already gone stale once.
+
+**Milestone 1 is "runs on the laptop, usable from a phone on the same wifi".** Tasks 12, 13
+(the items list only), 14, 15 and 16. No deploy, no caps, no account deletion. Milestone 2 is
+the Oracle box. Plan order has changed: **1 → 2 (tags and filtering) → 4 (outfits) → 3 (AI
+autofill last)**, at the user's direction — autofill is the most impressive part and the least
+useful one until there is a wardrobe to autofill.
+
+**During milestone 1 a review finding is fixed immediately only if it is (1) data loss,
+(2) a hole a stranger can reach, or (3) the app visibly not working.** Everything else goes to
+[HARDENING.md](HARDENING.md) with its measurement. This is deliberate: tasks 9–11 consumed as
+much effort as tasks 1–8 combined while the app still had no screen. The findings were real;
+fixing all of them before anything was usable was not the right order.
 
 ## Document precedence
 
@@ -40,6 +52,8 @@ built by any plan.
 | Branch | `feat/plan-1-foundation`, branched from `design/wardrobe-phase-1` |
 | Ledger | `.superpowers/sdd/2026-11-03-wardrobe-01-foundation-and-capture/progress.md` |
 | Next | see the ledger's last `Task <N>: complete` line — that is the truth, not this table |
+| Milestone | local only: Tasks 12, 13 (list), 14, 15, 16. Deploy and caps are milestone 2 |
+| Parked | [HARDENING.md](HARDENING.md) — 16 measured items, none blocking local use |
 
 **After a compaction, trust the ledger and `git log` over your own recollection.** A task with
 a `Task <N>: complete` line is done — do not re-dispatch it. Re-dispatching completed task
