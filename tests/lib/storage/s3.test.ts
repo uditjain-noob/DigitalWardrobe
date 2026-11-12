@@ -108,6 +108,45 @@ describe("S3ObjectStore", () => {
     sendSpy.mockRestore();
   });
 
+  it("delete splits more than a thousand keys across requests", async () => {
+    // S3 and R2 reject a `DeleteObjects` carrying more than 1,000 keys — the
+    // SDK's own types in this repo document the limit — and **Garage does
+    // not**: measured, 1,005 keys in one request succeed against the local
+    // stack. So no assertion about the real server can discriminate this, and
+    // the thing that has to be asserted is the shape of the requests
+    // themselves. Hence a stub rather than a round trip, on a throwaway store
+    // so nothing else is affected.
+    //
+    // What it would cost unchunked is not one failed call: the orphan sweep
+    // hands `delete` its whole reclaimable set, so once a backlog passes
+    // 1,000 the daily sweep throws every time and the backlog only grows.
+    const isolatedStore = new S3ObjectStore();
+    const client = (isolatedStore as unknown as { client: { send: unknown } })
+      .client;
+    const sendSpy = vi
+      .spyOn(client as { send: (...args: unknown[]) => unknown }, "send")
+      .mockResolvedValue({});
+
+    const keys = Array.from(
+      { length: 2_001 },
+      (_, index) => `users/chunk-user/photos/p${index}/original`,
+    );
+    await isolatedStore.delete(keys);
+
+    const batches = sendSpy.mock.calls.map(
+      (call) =>
+        (call[0] as { input: { Delete: { Objects: { Key: string }[] } } }).input
+          .Delete.Objects,
+    );
+    expect(batches.map((batch) => batch.length)).toEqual([1000, 1000, 1]);
+    // Every key sent exactly once, in order: a chunker that dropped or
+    // duplicated a key would delete the wrong set, which is worse than
+    // failing.
+    expect(batches.flat().map((object) => object.Key)).toEqual(keys);
+
+    sendSpy.mockRestore();
+  });
+
   it("exists reports true for a stored key and false for an absent one", async () => {
     const storedKey = trackedKey("exists-user", "p1");
     const absentKey = photoKey("exists-user", "p1", "thumb");
@@ -174,6 +213,30 @@ describe("S3ObjectStore", () => {
     // skew between the storage container and this host (measured at ~78 ms).
     const age = before - (entry.lastModified as Date).getTime();
     expect(Math.abs(age)).toBeLessThan(60_000);
+  });
+
+  it("listEntries refuses to report a listing it could not finish", async () => {
+    // A page marked truncated with no continuation token to follow. Garage
+    // never does this, which is why it is stubbed; what matters is that the
+    // loop cannot *silently* stop early. A partial listing is survivable for
+    // the orphan sweep (it reclaims less) and not at all for the prefix
+    // deletes Tasks 16 and 17 build on `list`, where it would report a
+    // deleted account whose photographs are still in the bucket.
+    const isolatedStore = new S3ObjectStore();
+    const client = (isolatedStore as unknown as { client: { send: unknown } })
+      .client;
+    const sendSpy = vi
+      .spyOn(client as { send: (...args: unknown[]) => unknown }, "send")
+      .mockResolvedValueOnce({
+        Contents: [{ Key: "users/u/photos/p/original", LastModified: new Date() }],
+        IsTruncated: true,
+      });
+
+    await expect(isolatedStore.listEntries("users/")).rejects.toThrow(
+      /truncated/,
+    );
+
+    sendSpy.mockRestore();
   });
 
   it("photoKey namespaces by user and version", () => {

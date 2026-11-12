@@ -36,11 +36,19 @@ import {
 const PROCESS_PHOTO_CONCURRENCY = 4;
 
 /**
- * Every five minutes. The stranded sweep is one indexed query over
- * `photos (status, created_at)` and enqueues nothing in the normal case, so
- * the interval is chosen for recovery latency rather than cost: with
+ * Every five minutes. The stranded sweep is one query over `photos` filtered
+ * by `status` and `created_at`, and it enqueues nothing in the normal case,
+ * so the interval is chosen for recovery latency rather than cost: with
  * `STRANDED_AFTER_MS` at ten minutes, a photo the queue lost is rendered
  * within fifteen.
+ *
+ * It is **not** an indexed query, which an earlier version of this comment
+ * claimed: `photos` carries no index but its primary key (verified against
+ * the live schema — `Indexes: "photos_pkey" PRIMARY KEY, btree (id)` — and
+ * against every migration), so this plans as a sequential scan plus a sort.
+ * Harmless at one query per five minutes against this app's row count, and
+ * the index pass is Task 13's to make deliberately rather than as a side
+ * effect of this comment.
  */
 const STRANDED_SWEEP_CRON = "*/5 * * * *";
 

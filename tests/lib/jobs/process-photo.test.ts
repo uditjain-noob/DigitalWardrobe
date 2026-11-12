@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { eq } from "drizzle-orm";
 import sharp from "sharp";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "../../../src/db";
 import { items, photos, users } from "../../../src/db/schema";
@@ -284,6 +284,26 @@ describe("processPhoto", () => {
       .where(eq(photos.id, photoId));
     expect(photo.status).toBe("failed");
     expect(await store.list(`users/${userId}/`)).toHaveLength(0);
+  });
+
+  it("reports the real failure even when marking the row failed also fails", async () => {
+    // The failure path writes `status: 'failed'` and then rethrows. If the
+    // database is the broken thing, that write throws too — and an unguarded
+    // `await` would propagate *its* error instead, replacing the diagnosis in
+    // the one place anyone reads it (pg-boss persists what a handler throws
+    // into `pgboss.job.output`). The original error has to survive.
+    const userId = await userWithCleanup("doublefault@b.com");
+    const { photoId } = await seedFromFixture(userId, "upright.jpg");
+    await store.delete([photoKey(userId, photoId, "original")]);
+
+    const update = vi.spyOn(db, "update").mockImplementation(() => {
+      throw new Error("could not mark the row failed");
+    });
+    try {
+      await expect(processPhoto(photoId)).rejects.toThrow(/original/);
+    } finally {
+      update.mockRestore();
+    }
   });
 
   it("is idempotent: running twice leaves one ready photo and no duplicate objects", async () => {

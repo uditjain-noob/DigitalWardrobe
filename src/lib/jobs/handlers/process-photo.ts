@@ -119,7 +119,27 @@ export async function processPhoto(photoId: string): Promise<void> {
     // Only `status`. Leaving the byte columns alone keeps a previous
     // successful run's numbers truthful if this is a re-run, and keeps them
     // null on a first failure.
-    await db.update(photos).set({ status: "failed" }).where(owned);
+    //
+    // Guarded, because the database is one of the things that can be broken
+    // here: an unguarded `await` would throw its *own* error and replace the
+    // one being handled, losing the diagnosis in the one place anybody reads
+    // it. The row then stays `pending` and the stranded sweep picks it up,
+    // which is the right outcome for a database outage anyway.
+    try {
+      await db.update(photos).set({ status: "failed" }).where(owned);
+    } catch {
+      // Deliberately swallowed: `error` below is the better report.
+    }
+    // The rethrow is what makes pg-boss retry (see the doc comment). Note
+    // what it also does, because plan 3 inherits it: **pg-boss persists
+    // whatever a handler throws into `pgboss.job.output`**, verbatim —
+    // `message`, `stack` and the error's own enumerable properties (measured:
+    // `{"name":"Error","stack":"Error: boom\n    at ..."}`). Nothing thrown
+    // above carries a secret, so that is fine today. Plan 3's provider
+    // handlers will build errors from HTTP responses made on the user's own
+    // credential, and CLAUDE.md's "secrets never reach a log, an error
+    // message, or the job history" (NFR-4.4) applies to this column: an error
+    // thrown from a handler must carry nothing it would be wrong to store.
     throw error;
   }
 }

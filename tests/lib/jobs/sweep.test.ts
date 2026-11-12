@@ -3,8 +3,16 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
-import type { Pool } from "pg";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Client, type Pool } from "pg";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { db } from "../../../src/db";
 import { items, photos, users } from "../../../src/db/schema";
@@ -99,6 +107,16 @@ async function eventually<T>(
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`condition never held within ${timeoutMs}ms (last: ${last})`);
+}
+
+/** Every backend on this database currently parked inside a transaction. */
+async function idleInTransactionPids(): Promise<Set<number>> {
+  const { rows } = await db.execute<{ pid: number }>(sql`
+    select pid from pg_stat_activity
+    where datname = current_database()
+      and state = 'idle in transaction'
+  `);
+  return new Set(rows.map((row) => row.pid));
 }
 
 async function photoStatus(photoId: string): Promise<string> {
@@ -250,15 +268,32 @@ describe("reclaimOrphanedPhotoObjects", () => {
   // the "keeps a freshly written object" test below, which is the direction
   // that matters: a too-small threshold deletes photographs.
   //
-  // `minAgeMs` is *negative*, which looks odd and is load-bearing: an
-  // object's age is measured against the storage server's own clock, and
-  // measured here Garage's clock runs ~78 ms ahead of this host's, so a
-  // just-written object has a slightly negative age and a `minAgeMs: 0` pass
-  // skips it entirely (this is how these tests first failed). Ten seconds of
-  // slack makes the threshold irrelevant to these cases, which is the point —
-  // each one is about the *other* conditions. In production the same skew is
+  // Both numbers are *negative*, and both for the same kind of reason: each
+  // one deliberately switches off a condition these tests are not about, so
+  // that they are about the pairing and nothing else.
+  //
+  // `minAgeMs` first, which is load-bearing rather than cosmetic: an object's
+  // age is measured against the storage server's own clock, and measured here
+  // Garage's clock runs ~78 ms ahead of this host's, so a just-written object
+  // has a slightly negative age and a `minAgeMs: 0` pass skips it entirely
+  // (this is how these tests first failed). In production the same skew is
   // absorbed by a 24-hour threshold without noticing.
-  const IMMEDIATE = { minAgeMs: -10_000, putToBeginMarginMs: 0 };
+  //
+  // `putToBeginMarginMs` is negative because a zero margin made these tests
+  // depend on *global* database state: at zero, the guard declines whenever
+  // any transaction anywhere on the database is older than the object, so one
+  // unrelated `idle in transaction` session — `npm run worker`, a parked
+  // `psql`, a second vitest process — turned four of them red (reproduced in
+  // the Task 11 review). Minus an hour says "only a transaction that began
+  // more than an hour before this object could have written it", which no
+  // session in a test run is, so the guard is inert here and exercised
+  // instead by the two tests that are actually about it: the
+  // production-ordering one and the inverted-ordering one below.
+  const GUARD_INERT_MARGIN_MS = -60 * 60_000;
+  const IMMEDIATE = {
+    minAgeMs: -10_000,
+    putToBeginMarginMs: GUARD_INERT_MARGIN_MS,
+  };
 
   it("deletes an object that has no photo row", async () => {
     const userId = await userWithCleanup("orphan@b.com");
@@ -322,6 +357,46 @@ describe("reclaimOrphanedPhotoObjects", () => {
     expect(await store.exists(orphan)).toBe(true);
   });
 
+  it("declines to delete an object whose upload opened its transaction after the put", async () => {
+    // **The ordering production actually has, and the one the guard is for.**
+    // `createItemFromPhoto` stores the object (step 6) and only then opens
+    // the transaction that inserts the row (step 7), so an upload caught
+    // mid-flight always has `xact_start` *later* than the object's
+    // `LastModified` — and the only thing standing between it and the delete
+    // is that the difference stays inside `PUT_TO_BEGIN_MARGIN_MS`. This test
+    // is therefore about the margin as a quantity, which is why it uses the
+    // production default rather than passing one: at
+    // `putToBeginMarginMs: 0` the real sweep deletes this object, which is
+    // how the Task 11 review found the hole the rest of this file could not
+    // see.
+    //
+    // Only `minAgeMs` is overridden, because an object a test wrote is
+    // seconds old and the age filter is not what is under test here.
+    const userId = await userWithCleanup("putthenbegin@b.com");
+    const pool = db.$client as Pool;
+    const orphan = await putOrphan(userId);
+
+    const client = await pool.connect();
+    try {
+      // `xact_start` is set by `begin` itself (measured), not by the first
+      // statement after it, so this is the whole in-flight upload as far as
+      // the guard can see it.
+      await client.query("begin");
+
+      expect(await reclaimOrphanedPhotoObjects({ minAgeMs: -10_000 })).toEqual(
+        [],
+      );
+      expect(await store.exists(orphan)).toBe(true);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+
+    // And once that upload has ended, the same object is reclaimable — the
+    // guard defers, it does not abandon.
+    expect(await reclaimOrphanedPhotoObjects(IMMEDIATE)).toEqual([orphan]);
+  });
+
   it("declines to delete while a transaction older than the object is open", async () => {
     // The race the age threshold alone cannot rule out, and the reason this
     // sweep asks Postgres a question instead of reasoning about timing: an
@@ -329,9 +404,14 @@ describe("reclaimOrphanedPhotoObjects", () => {
     // as an orphan, because at `read committed` a probe on another connection
     // sees an in-flight COMMIT as *absent* (Task 10 reproduced exactly that).
     //
-    // So the sweep deletes only when no transaction old enough to be that
-    // upload is still open. Here one is: the transaction below begins *before*
-    // the object is written, which is the ordering a real upload has.
+    // The inverted ordering — transaction open *before* the object is
+    // written. An earlier version of this comment claimed that was "the
+    // ordering a real upload has"; it is not, and `sweep.ts`'s own doc
+    // comment says the opposite correctly. Production puts first and begins
+    // second, which is the test above. This one is still worth keeping: it is
+    // the shape a *future* writer would have if anyone moved the put inside
+    // the transaction, and it pins that the guard declines there too (at a
+    // zero margin, where the margin cannot be what is doing the work).
     const userId = await userWithCleanup("inflight@b.com");
     const pool = db.$client as Pool;
     const client = await pool.connect();
@@ -341,7 +421,17 @@ describe("reclaimOrphanedPhotoObjects", () => {
       await client.query("select 1");
       orphan = await putOrphan(userId);
 
-      expect(await reclaimOrphanedPhotoObjects(IMMEDIATE)).toEqual([]);
+      // A zero margin, not `IMMEDIATE`'s inert one: with the transaction
+      // older than the object there is nothing for a margin to absorb, so
+      // this asserts the guard alone. Asserting `[]` is also the direction
+      // that cannot be made flaky by an unrelated session — another open
+      // transaction can only add reasons to decline.
+      expect(
+        await reclaimOrphanedPhotoObjects({
+          minAgeMs: -10_000,
+          putToBeginMarginMs: 0,
+        }),
+      ).toEqual([]);
       expect(await store.exists(orphan)).toBe(true);
     } finally {
       await client.query("rollback");
@@ -373,17 +463,130 @@ describe("reclaimOrphanedPhotoObjects", () => {
     // a transaction open, because this runs on a timer forever and an
     // idle-in-transaction session pins the xmin horizon (and would also make
     // the sweep's own guard refuse to delete anything on the next pass).
+    //
+    // Scoped to what *this call* left behind, by diffing the set of
+    // idle-in-transaction backends across it. Counting them database-wide
+    // (the earlier version of this assertion) made the test fail on somebody
+    // else's parked `psql` session, which is not this sweep's fault and not
+    // what it promises.
     const userId = await userWithCleanup("notx@b.com");
     await putOrphan(userId);
 
+    const before = await idleInTransactionPids();
     await reclaimOrphanedPhotoObjects(IMMEDIATE);
+    const after = await idleInTransactionPids();
 
-    const { rows } = await db.execute<{ count: number }>(sql`
-      select count(*)::int as count from pg_stat_activity
-      where datname = current_database()
-        and usename = current_user
-        and state = 'idle in transaction'
-    `);
-    expect(rows[0].count).toBe(0);
+    expect([...after].filter((pid) => !before.has(pid))).toEqual([]);
+  });
+
+  it("sees an upload held open by a different database role", async () => {
+    // The guard used to read `pg_stat_activity` with `usename = current_user`,
+    // which silently excluded every other role's transaction — and the
+    // measured consequence (Task 11 review, P2) was the real sweep deleting
+    // an object while a second role's transaction was open at the production
+    // margin. Nothing enforces one role: web and worker each carry their own
+    // `DATABASE_URL`, there is no Dockerfile yet, and a pooler in front would
+    // not change `current_user`.
+    //
+    // So this opens the transaction as a *different* role, in the production
+    // ordering (put first), and asserts the sweep still declines.
+    const userId = await userWithCleanup("otherrole@b.com");
+    const url = new URL(process.env.DATABASE_URL as string);
+    await db.execute(sql`drop role if exists wardrobe_sweep_probe`);
+    // No grant: `CONNECT` is held by `PUBLIC` by default, and a role holding
+    // an explicit database privilege cannot be dropped again (measured —
+    // `DROP ROLE` fails with `dependent objects still exist`).
+    await db.execute(
+      sql`create role wardrobe_sweep_probe login password 'probe'`,
+    );
+    url.username = "wardrobe_sweep_probe";
+    url.password = "probe";
+    const other = new Client({ connectionString: url.toString() });
+
+    const orphan = await putOrphan(userId);
+    try {
+      await other.connect();
+      await other.query("begin");
+
+      expect(await reclaimOrphanedPhotoObjects({ minAgeMs: -10_000 })).toEqual(
+        [],
+      );
+      expect(await store.exists(orphan)).toBe(true);
+    } finally {
+      await other.query("rollback").catch(() => undefined);
+      await other.end().catch(() => undefined);
+      await db.execute(sql`drop role if exists wardrobe_sweep_probe`);
+    }
+  });
+
+  it("refuses to reclaim when a backend reports nothing about its transaction", async () => {
+    // `track_activities = off` on a session makes it report
+    // `state = 'disabled'` and no `xact_start` (measured), which reads
+    // exactly like "not in a transaction" — so a sweep that trusted the view
+    // would delete an in-flight upload's object while that upload was
+    // committing. The same shape appears without anyone turning anything off:
+    // a role without `pg_read_all_stats` sees NULL `state` and NULL
+    // `xact_start` for *every other role's* backend (measured on this server
+    // with a plain LOGIN role), and nothing makes web, worker and sweep share
+    // one role.
+    //
+    // This is the one of those two that a test can provoke, and it exercises
+    // the same branch: an unreadable backend is a refusal, not a licence.
+    const userId = await userWithCleanup("blind@b.com");
+    const pool = db.$client as Pool;
+    const client = await pool.connect();
+    let orphan: string;
+    try {
+      // Before `begin`, so the rollback cannot undo it.
+      await client.query("set track_activities = off");
+      await client.query("begin");
+      orphan = await putOrphan(userId);
+
+      await expect(reclaimOrphanedPhotoObjects(IMMEDIATE)).rejects.toThrow(
+        /refusing to reclaim/,
+      );
+      expect(await store.exists(orphan)).toBe(true);
+    } finally {
+      await client.query("rollback");
+      await client.query("reset track_activities");
+      // Destroyed rather than returned to the pool: a connection that came
+      // back still reporting `disabled` would make every later sweep in this
+      // process refuse, which is safe but would look like a flake.
+      client.release(true);
+    }
+
+    expect(await reclaimOrphanedPhotoObjects(IMMEDIATE)).toEqual([orphan]);
+  });
+
+  it("refuses to reclaim when this host's clock disagrees with the storage server's", async () => {
+    // The single fault the age threshold and the open-transaction guard do
+    // *not* layer against, because both of them subtract a storage-server
+    // timestamp from this host's clock: skew enters both. A host five minutes
+    // fast already exceeds `PUT_TO_BEGIN_MARGIN_MS`, and one a day fast
+    // defeats the 24-hour age filter as well — with no hung transaction and
+    // nothing else wrong.
+    //
+    // `Date.now` is what the sweep reads and the AWS SDK does not sign with,
+    // so moving it simulates precisely one thing: this host's clock being
+    // wrong while every request still succeeds. That is not a contrived
+    // state — measured against Garage v1.1.0, a request signed with a clock
+    // 24 hours out was accepted, so nothing in the protocol stops it here.
+    const userId = await userWithCleanup("skew@b.com");
+    const orphan = await putOrphan(userId);
+    const realNow = Date.now.bind(Date);
+    const spy = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + 5 * 60_000);
+
+    try {
+      // Without the skew check this deletes the object: the age filter is
+      // satisfied, and with no transaction open the guard has nothing to say.
+      await expect(reclaimOrphanedPhotoObjects(IMMEDIATE)).rejects.toThrow(
+        /clock/,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await store.exists(orphan)).toBe(true);
   });
 });

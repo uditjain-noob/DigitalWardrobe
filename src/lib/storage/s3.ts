@@ -12,6 +12,28 @@ import { env } from "../../env";
 import type { ObjectStore, StoredObject } from "./types";
 
 /**
+ * The most keys one `DeleteObjects` request may carry.
+ *
+ * Not a tuning choice — a protocol limit. The SDK's own documentation for the
+ * command says so in this repo's `node_modules`
+ * (`@aws-sdk/client-s3/dist-types/commands/DeleteObjectsCommand.d.ts`: "The
+ * request can contain a list of up to 1,000 keys that you want to delete"),
+ * and S3 and R2 both reject a larger request outright.
+ *
+ * It is chunked here rather than at each caller because **Garage does not
+ * enforce it** — measured, 1,005 keys in one request succeeded locally — so
+ * no test against the dev stack can discriminate an unchunked `delete` and
+ * the first thing to notice would be production. What it would cost there is
+ * not one failed request: the orphan sweep passes its whole reclaimable set
+ * in one call, so once a backlog crosses 1,000 the daily sweep throws every
+ * time and reclaims nothing, and the backlog only grows — the path stops
+ * working permanently at exactly the scale it exists for. Tasks 16 and 17
+ * build account and item deletion on this same method, where a user with
+ * ~333 photos is already over the limit.
+ */
+const DELETE_BATCH = 1_000;
+
+/**
  * S3-compatible object store. `forcePathStyle: true` and a hardcoded
  * `region: "auto"` let the exact same client configuration serve both
  * Garage locally (configured with `s3_region = "auto"` in
@@ -93,6 +115,12 @@ export class S3ObjectStore implements ObjectStore {
   }
 
   async delete(keys: string[]): Promise<void> {
+    for (let from = 0; from < keys.length; from += DELETE_BATCH) {
+      await this.deleteBatch(keys.slice(from, from + DELETE_BATCH));
+    }
+  }
+
+  private async deleteBatch(keys: string[]): Promise<void> {
     if (keys.length === 0) {
       return;
     }
@@ -162,6 +190,18 @@ export class S3ObjectStore implements ObjectStore {
             lastModified: object.LastModified ?? null,
           });
         }
+      }
+      if (result.IsTruncated && result.NextContinuationToken === undefined) {
+        // A truncated page with no token to continue from. Returning what we
+        // have would be a silently partial listing, which is survivable for
+        // the orphan sweep (it would reclaim fewer objects) and not at all
+        // for the prefix deletes Tasks 16 and 17 build on `list` — a user
+        // asked to delete their account would be told it was done while some
+        // of their photographs stayed in the bucket. A listing that cannot be
+        // completed is an error, not a short answer.
+        throw new Error(
+          `listing ${prefix} came back truncated with no continuation token; refusing to report a partial listing`,
+        );
       }
       continuationToken = result.IsTruncated
         ? result.NextContinuationToken
