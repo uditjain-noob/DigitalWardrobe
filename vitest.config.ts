@@ -39,8 +39,13 @@ export default defineConfig({
     jsx: { runtime: "automatic" },
   },
   test: {
+    // Everything here talks to a real Postgres and a real Garage, so `node`
+    // stays the default. The handful of React component tests opt into a DOM
+    // per file with a `// @vitest-environment jsdom` docblock at the top —
+    // per-file rather than global, so no database test pays for a jsdom it
+    // does not need (and none of them runs inside one).
     environment: "node",
-    include: ["tests/**/*.test.ts"],
+    include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
     env: testEnv,
     // `resetTestDb` truncates every table and is called from `beforeEach`
     // in each DB-touching test file. That only isolates tests correctly if

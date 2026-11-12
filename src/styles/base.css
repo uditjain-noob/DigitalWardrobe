@@ -1,0 +1,178 @@
+/*
+ * Type, scale and geometry — UI design doc §2.2 and §2.3.
+ *
+ * Colour lives in the generated `tokens.css`; nothing here hard-codes a
+ * colour. Every value below is a named token so a screen never invents a
+ * radius or a gutter of its own.
+ */
+
+:root {
+  /*
+   * Faces come from `next/font` in the root layout, which supplies the
+   * `--font-*` variables and handles the fallback metrics. The stacks here
+   * are what a browser paints if the webfont never arrives.
+   *
+   * One display face used with restraint, one workhorse, one for notation.
+   * No face is loaded that is not used (§2.2).
+   */
+  --face-title: var(--font-title), "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --face-body: var(--font-body), "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --face-notation: var(--font-notation), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Radius by role, not uniform: a chip and a sheet are different objects. */
+  --radius-swatch: 2px;
+  --radius-panel: 3px;
+  --radius-chip: 999px;
+  --radius-viewport: 22px;
+
+  --gutter-page: 14px;
+  --gutter-grid: 7px;
+  --space-band: 17px;
+
+  /* The one shadow in the system: pieces lifted off an outfit composition. */
+  --lift: 0 2px 6px rgb(0 0 0 / 0.22);
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-title: 1.5rem;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--face-body);
+  font-size: var(--text-base);
+  font-weight: 400;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  /* Mobile-first: a phone in hand, with the home indicator accounted for. */
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/*
+ * Bricolage is for screen titles and category band names only. Anything else
+ * that happens to be an <h*> takes the workhorse face.
+ */
+h1,
+.title {
+  font-family: var(--face-title);
+  font-weight: 800;
+  font-size: var(--text-title);
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  margin: 0;
+}
+
+h2,
+.band-name {
+  font-family: var(--face-title);
+  font-weight: 600;
+  font-size: var(--text-lg);
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+  margin: 0;
+}
+
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--face-body);
+  font-weight: 600;
+  font-size: var(--text-base);
+  margin: 0;
+}
+
+p {
+  margin: 0;
+}
+
+/* Masked secrets and measurements only (§2.2). */
+code,
+kbd,
+samp,
+.notation {
+  font-family: var(--face-notation);
+  font-weight: 400;
+  font-size: 0.9375em;
+  font-variant-numeric: tabular-nums;
+}
+
+.dim {
+  color: var(--dim);
+}
+
+hr,
+.rule {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/*
+ * One visible focus treatment everywhere, on the accent so it is legible
+ * against both ground and surface in all four palettes (NFR-8.4).
+ */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-panel);
+}
+
+img {
+  max-width: 100%;
+  display: block;
+}
+
+/*
+ * The ground an alpha cutout composites onto is a theme token, never baked
+ * into the stored image (FR-4.1, NFR-3.7).
+ */
+.cutout {
+  background: var(--cut);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

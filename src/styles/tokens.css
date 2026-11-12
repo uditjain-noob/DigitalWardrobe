@@ -1,0 +1,86 @@
+/*
+ * GENERATED FILE — do not edit.
+ *
+ * Source: src/styles/themes.ts. Regenerate with `npm run tokens`.
+ * A test asserts this file is byte-identical to what THEMES generates, so a
+ * hand edit here, or a palette change without a regenerate, fails the suite.
+ */
+
+/*
+ * Before hydration — and for a browser with JavaScript off — the device
+ * appearance picks the "Match my device" pairing directly, so no screen ever
+ * paints with unset custom properties.
+ */
+:root {
+  --ground: #EBE6E3;
+  --surface: #F7F4F2;
+  --ink: #23201F;
+  --dim: #6F6662;
+  --line: #D8D1CD;
+  --accent: #2C4A7C;
+  --accent-ink: #FFFFFF;
+  --cut: #DED7D3;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #141C2B;
+    --surface: #1D2739;
+    --ink: #E6EAF2;
+    --dim: #8694AB;
+    --line: #2E3B53;
+    --accent: #C9A227;
+    --accent-ink: #141C2B;
+    --cut: #223047;
+    color-scheme: dark;
+  }
+}
+
+[data-theme="khadi"] {
+  --ground: #E4E0D2;
+  --surface: #F2EFE6;
+  --ink: #2A2A24;
+  --dim: #666355;
+  --line: #CFCABA;
+  --accent: #35603F;
+  --accent-ink: #F2EFE6;
+  --cut: #D6D1BF;
+  color-scheme: light;
+}
+
+[data-theme="tissue"] {
+  --ground: #EBE6E3;
+  --surface: #F7F4F2;
+  --ink: #23201F;
+  --dim: #6F6662;
+  --line: #D8D1CD;
+  --accent: #2C4A7C;
+  --accent-ink: #FFFFFF;
+  --cut: #DED7D3;
+  color-scheme: light;
+}
+
+[data-theme="chalk"] {
+  --ground: #1C1D1A;
+  --surface: #262823;
+  --ink: #EDEAE3;
+  --dim: #9A9A90;
+  --line: #3A3D35;
+  --accent: #7FB2C7;
+  --accent-ink: #13201F;
+  --cut: #2E302A;
+  color-scheme: dark;
+}
+
+[data-theme="indigo"] {
+  --ground: #141C2B;
+  --surface: #1D2739;
+  --ink: #E6EAF2;
+  --dim: #8694AB;
+  --line: #2E3B53;
+  --accent: #C9A227;
+  --accent-ink: #141C2B;
+  --cut: #223047;
+  color-scheme: dark;
+}

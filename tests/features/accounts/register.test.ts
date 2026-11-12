@@ -8,7 +8,7 @@ import { users } from "../../../src/db/schema";
 import { registerAccount } from "../../../src/features/accounts/register";
 import { getMailer, MemoryMailer } from "../../../src/lib/email";
 import { resetTestDb } from "../../helpers/db";
-import { SignupForm } from "../../../src/app/(auth)/signup/page";
+import { SignupForm } from "../../../src/app/(auth)/signup/forms";
 
 // `getMailer()` returns a single shared `MemoryMailer` under
 // `NODE_ENV=test` (see src/lib/email/index.ts), so this is the exact

@@ -43,6 +43,8 @@ Each entry carries the measurement that found it, so nobody has to re-derive it.
 
 | H17 | **`total` costs a second full scan on every page** | `listItems` runs `count(*)` alongside the page. Cheap now; if it matters, return `total` only when no cursor is supplied. | plan 1 Task 13 |
 | H18 | **`total` and the page are two statements** | A concurrent insert can make them disagree by one. Cosmetic. | plan 1 Task 13 |
+| H19 | **`HitArea`'s 44x44 is asserted, not hit-tested, in CI** | jsdom has no layout engine, so the standing test evaluates the overlay's declarations against an explicit model of the properties involved (position, width/height, min-width/min-height, pointer-events) and asserts the box they produce. Measured for real once at Task 14: in Chromium a chip drawn 24x26 gets a 44x44 overlay centred on it (offset 0,0), and a real mouse click 4px outside the drawn edge fired the control's own handler. A standing hit test needs a headless browser in the suite. | plan 1 Task 14 |
+| H20 | **`next build` needs a filled `.env`, and `.env.example` does not fill it** | The build collects page data by importing route modules, which validate `src/env.ts` at module load, so every var must be set *at build time*. `.env.example` ships `RESEND_API_KEY=` empty and `env.ts` requires >=1 character, so `cp .env.example .env` still fails the build. Harmless locally (`npm run dev` never collects page data); the milestone-2 image build needs build-time values or a lazier env read. | plan 1 Task 14 |
 
 ---
 
