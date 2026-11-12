@@ -295,6 +295,25 @@ describe("reclaimOrphanedPhotoObjects", () => {
     putToBeginMarginMs: GUARD_INERT_MARGIN_MS,
   };
 
+  // For the two "once the transaction has ended" tail assertions below,
+  // *not* `IMMEDIATE`. Task-11 re-review finding 2, measured: at
+  // `GUARD_INERT_MARGIN_MS` the guard condition is satisfied by any live
+  // session at all, so `toEqual([orphan])` there passes whether or not the
+  // transaction genuinely ended — reproduced by opening the transaction,
+  // *not* rolling it back, and calling the sweep with `IMMEDIATE` anyway: it
+  // deleted the object with the transaction still open. A zero margin
+  // restores the discrimination (the guard condition is then satisfied only
+  // because the session is really gone, not because the margin waived it),
+  // at a real cost that has to be paid deliberately rather than implied
+  // away: it re-exposes these two assertions to an unrelated open
+  // transaction elsewhere on the database — `npm run worker`, a parked
+  // `psql` — which is exactly the global-state coupling `GUARD_INERT_MARGIN_MS`
+  // exists to remove from the *other* six tests in this block. Scoped to
+  // just these two lines, that trade is the right one: a discriminating
+  // assertion that can occasionally need a quiet database is worth more than
+  // a non-discriminating one that always passes.
+  const AFTER_TRANSACTION_ENDED = { minAgeMs: -10_000, putToBeginMarginMs: 0 };
+
   it("deletes an object that has no photo row", async () => {
     const userId = await userWithCleanup("orphan@b.com");
     const orphan = await putOrphan(userId);
@@ -393,8 +412,11 @@ describe("reclaimOrphanedPhotoObjects", () => {
     }
 
     // And once that upload has ended, the same object is reclaimable — the
-    // guard defers, it does not abandon.
-    expect(await reclaimOrphanedPhotoObjects(IMMEDIATE)).toEqual([orphan]);
+    // guard defers, it does not abandon. `AFTER_TRANSACTION_ENDED`, not
+    // `IMMEDIATE` — see that constant's comment for why.
+    expect(await reclaimOrphanedPhotoObjects(AFTER_TRANSACTION_ENDED)).toEqual([
+      orphan,
+    ]);
   });
 
   it("declines to delete while a transaction older than the object is open", async () => {
@@ -440,7 +462,11 @@ describe("reclaimOrphanedPhotoObjects", () => {
 
     // And once that transaction is over, the same object is reclaimable — so
     // the guard defers the delete rather than abandoning it.
-    expect(await reclaimOrphanedPhotoObjects(IMMEDIATE)).toEqual([orphan]);
+    // `AFTER_TRANSACTION_ENDED`, not `IMMEDIATE` — see that constant's
+    // comment for why.
+    expect(await reclaimOrphanedPhotoObjects(AFTER_TRANSACTION_ENDED)).toEqual(
+      [orphan],
+    );
   });
 
   it("ignores keys outside the photo prefix shape", async () => {

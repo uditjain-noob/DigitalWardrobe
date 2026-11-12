@@ -1,6 +1,11 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { S3ObjectStore, getObjectStore, photoKey } from "../../../src/lib/storage";
+import {
+  PartialDeleteFailure,
+  S3ObjectStore,
+  getObjectStore,
+  photoKey,
+} from "../../../src/lib/storage";
 
 // Integration test against the Garage service from docker-compose.yml (an
 // S3-compatible, locally-run stand-in for Cloudflare R2 — see that file's
@@ -143,6 +148,45 @@ describe("S3ObjectStore", () => {
     // duplicated a key would delete the wrong set, which is worse than
     // failing.
     expect(batches.flat().map((object) => object.Key)).toEqual(keys);
+
+    sendSpy.mockRestore();
+  });
+
+  it("a mid-chunk delete failure reports what the earlier chunks really deleted", async () => {
+    // Task-11 re-review finding 5, measured: `delete` awaits each chunk in
+    // order, so a failure on chunk 2 of 3 propagates only after chunk 1's
+    // 1,000 objects are genuinely gone — and the plain throw this used to be
+    // lost that fact completely, against a documented contract of "returns
+    // the keys deleted". `reclaimOrphanedPhotoObjects` and Tasks 16/17's
+    // future callers need to be able to tell "deleted some of it" from
+    // "deleted none of it", which is what `PartialDeleteFailure.deletedKeys`
+    // is for.
+    const isolatedStore = new S3ObjectStore();
+    const client = (isolatedStore as unknown as { client: { send: unknown } })
+      .client;
+    const sendSpy = vi
+      .spyOn(client as { send: (...args: unknown[]) => unknown }, "send")
+      .mockResolvedValueOnce({}) // chunk 1: 1,000 keys, succeeds
+      .mockRejectedValueOnce(new Error("chunk 2 exploded")) // chunk 2: fails
+      .mockResolvedValueOnce({}); // chunk 3 must never be reached
+
+    const keys = Array.from(
+      { length: 2_001 },
+      (_, index) => `users/partial-user/photos/p${index}/original`,
+    );
+
+    const failure = await isolatedStore.delete(keys).catch((error) => error);
+
+    expect(failure).toBeInstanceOf(PartialDeleteFailure);
+    const partial = failure as PartialDeleteFailure;
+    // Exactly chunk 1's 1,000 keys — not 0, not 2,001 — and chunk 3 (the
+    // last 1) never sent at all.
+    expect(partial.deletedKeys).toEqual(keys.slice(0, 1000));
+    expect(partial.failedChunkKeys).toEqual(keys.slice(1000, 2000));
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+    expect(partial.message).toMatch(/deleted 1000 of 2001/);
+    expect(partial.message).toMatch(/1 never attempted/);
+    expect(partial.message).toMatch(/chunk 2 exploded/);
 
     sendSpy.mockRestore();
   });

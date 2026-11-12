@@ -34,6 +34,57 @@ import type { ObjectStore, StoredObject } from "./types";
 const DELETE_BATCH = 1_000;
 
 /**
+ * Thrown by `delete` when a later chunk fails after one or more earlier
+ * chunks genuinely succeeded.
+ *
+ * `delete` awaits each chunk in order, so a failure on chunk *n* propagates
+ * only after chunks `1..n-1`'s objects are really gone — the task-11
+ * re-review measured this directly (a throw on chunk 2 of 3, after chunk 1's
+ * 1,000 keys had already been deleted) and found that the plain throw this
+ * used to be lost that fact completely: `reclaimOrphanedPhotoObjects`'s own
+ * contract is "returns the keys deleted", and a caller that only sees an
+ * exception has no way to learn that some of the deletion it asked for did
+ * happen. Harmless for the orphan sweep specifically — these are rows with
+ * no `photos` entry, so the next pass simply re-lists and finds whatever is
+ * left — but Tasks 16 and 17 build account and item deletion on this same
+ * method, where "deleted some of it and then failed" is a materially
+ * different thing to tell a user than "deleted none of it".
+ *
+ * `deletedKeys` is a plain enumerable property, deliberately, not a getter
+ * or a method: pg-boss's `serialize-error` (see `process-photo.ts`'s closing
+ * comment) persists every own-enumerable property of a thrown error into
+ * `pgboss.job.output`, so this reaches the job history for free, with no
+ * logger and no change to how `reclaimOrphanedPhotoObjects` or any future
+ * caller invokes `delete`.
+ */
+export class PartialDeleteFailure extends Error {
+  readonly name = "PartialDeleteFailure";
+  readonly deletedKeys: string[];
+  readonly failedChunkKeys: string[];
+
+  constructor(
+    deletedKeys: string[],
+    failedChunkKeys: string[],
+    totalRequested: number,
+    cause: unknown,
+  ) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    // `totalRequested` rather than `deletedKeys.length + failedChunkKeys.length`:
+    // a backlog of more than two chunks leaves a third category — keys that
+    // were never attempted at all, because the loop stopped at the failing
+    // chunk — and silently folding those into "failed" would overstate what
+    // is known about them.
+    const unattempted = totalRequested - deletedKeys.length - failedChunkKeys.length;
+    super(
+      `deleted ${deletedKeys.length} of ${totalRequested} requested key(s) before a chunk failed (${failedChunkKeys.length} in the failing chunk, ${unattempted} never attempted): ${reason}`,
+      { cause },
+    );
+    this.deletedKeys = deletedKeys;
+    this.failedChunkKeys = failedChunkKeys;
+  }
+}
+
+/**
  * S3-compatible object store. `forcePathStyle: true` and a hardcoded
  * `region: "auto"` let the exact same client configuration serve both
  * Garage locally (configured with `s3_region = "auto"` in
@@ -115,8 +166,19 @@ export class S3ObjectStore implements ObjectStore {
   }
 
   async delete(keys: string[]): Promise<void> {
+    // Keys already confirmed deleted, chunk by chunk — kept so a failure on
+    // a *later* chunk can report what earlier chunks genuinely finished,
+    // rather than losing that fact to a plain throw. See
+    // `PartialDeleteFailure`.
+    const deletedKeys: string[] = [];
     for (let from = 0; from < keys.length; from += DELETE_BATCH) {
-      await this.deleteBatch(keys.slice(from, from + DELETE_BATCH));
+      const chunk = keys.slice(from, from + DELETE_BATCH);
+      try {
+        await this.deleteBatch(chunk);
+      } catch (error) {
+        throw new PartialDeleteFailure(deletedKeys, chunk, keys.length, error);
+      }
+      deletedKeys.push(...chunk);
     }
   }
 

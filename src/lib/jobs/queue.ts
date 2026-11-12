@@ -53,9 +53,20 @@ const PROCESS_PHOTO_QUEUE_OPTIONS: Omit<Queue, "name"> = {
 };
 
 /**
- * The sweeps' policy. One retry, because a sweep that fails is re-run by its
- * own schedule a few minutes later anyway, and `expireInSeconds` is generous
- * because the orphan sweep lists an entire bucket prefix.
+ * The sweeps' policy. One retry, and `expireInSeconds` is generous because
+ * the orphan sweep lists an entire bucket prefix.
+ *
+ * **"Re-run by its own schedule a few minutes later anyway" is true of one
+ * of the two sweeps sharing this policy and not the other** — an earlier
+ * version of this comment said it of both. `STRANDED_SWEEP_CRON`
+ * (`worker/index.ts`) runs every five minutes, so the stranded sweep's next
+ * attempt really is minutes away. `ORPHAN_SWEEP_CRON` is once a day, so
+ * after this one retry at `retryDelay: 60`, a failed orphan-sweep pass's
+ * next attempt is roughly 24 hours away, not minutes. The task-11 re-review
+ * found this mattered concretely: the fail-closed check in `sweep.ts` can
+ * refuse on a harmless ~6 ms backend-startup race, and for the orphan sweep
+ * that refusal's cost is a day-long gap in reclaiming, not a five-minute
+ * one.
  */
 const SWEEP_QUEUE_OPTIONS: Omit<Queue, "name"> = {
   retryLimit: 1,

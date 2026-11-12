@@ -33,6 +33,14 @@ export interface ObjectStore {
   /** The object's bytes, or `null` if there is no object under `key`. */
   get(key: string): Promise<Buffer | null>;
   signedGetUrl(key: string, ttlSeconds: number): Promise<string>;
+  /**
+   * Deletes every key, batched internally where the underlying protocol
+   * requires it (`S3ObjectStore` chunks at 1,000, S3/R2's own limit). A
+   * chunk that fails after earlier chunks genuinely succeeded throws
+   * `PartialDeleteFailure` rather than a plain `Error`, carrying the keys
+   * that really were deleted before the failure — see that class in
+   * `src/lib/storage/s3.ts`.
+   */
   delete(keys: string[]): Promise<void>;
   exists(key: string): Promise<boolean>;
   list(prefix: string): Promise<string[]>;
