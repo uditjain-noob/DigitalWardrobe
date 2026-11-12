@@ -489,9 +489,15 @@ filter sheet becomes unusable.
 
 - [ ] **Step 4: Add the indexes NFR-2.2 needs**
 
-`itemTags(tagId, itemId)` for the EXISTS probes and `items(userId, createdAt desc, id)` for
+`itemTags(tagId, itemId)` for the EXISTS probes and `items(userId, createdAt desc, id desc)` for
 the default page. The second performance test exists to prove the vocabulary's *size* is not
 in the query plan — cost must track matching pieces, not types defined.
+
+> **The `id` half must be `desc` too — this was `id` until Task 13 measured it.** `listItems`
+> orders by `(createdAt desc, id desc)` and pages with a row-value comparison. An index whose
+> trailing column ascends does not match that ordering, so the planner reads the index and then
+> **sorts anyway** — you get the cost of maintaining the index and none of the benefit, which is
+> the failure mode that looks like success in an `EXPLAIN` until you read the `Sort` node.
 
 - [ ] **Step 5: Run tests to verify they pass**
 

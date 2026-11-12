@@ -18,7 +18,7 @@ Each entry carries the measurement that found it, so nobody has to re-derive it.
 | H2 | **Account deletion** | A legal obligation once real people have accounts. | plan 1 Task 17 |
 | H3 | **Cap must count cutout bytes** | Task 13 sums `originalBytes + displayBytes + thumbBytes` only. With plan 3's cutouts uncounted, real occupancy is several times what the cap believes. | plan 3 |
 | H4 | **Upload rate limit vs decode timeout** | 20,000 ms per upload x 200 uploads/hour/account is ~1.1 CPU-hours per hour from one account. The two numbers have to be set together. | plan 1 Tasks 11/16 |
-| H5 | **Database indexes** | The schema declares **zero** `index()`. Every query is `userId`-scoped and none has an index to use; the stranded sweep plans as `Seq Scan` + sort. Harmless at demo scale. | plan 1 Task 13 |
+| H5 | **Database indexes** | The schema declares **zero** `index()`. Every query is `userId`-scoped and none has an index to use; the stranded sweep plans as `Seq Scan` + sort. Harmless at demo scale. Specifics measured since: `items (user_id, created_at desc, id desc)` for `listItems` — **the trailing `id` must descend** or the planner sorts anyway; `photos (user_id)` is the first high-frequency need, from Task 12's photo route. Wants `EXPLAIN` against a populated table, which does not exist yet. | plan 1 Task 13 |
 
 ## Blocks deploy (milestone 2)
 
@@ -40,6 +40,9 @@ Each entry carries the measurement that found it, so nobody has to re-derive it.
 | H14 | **`photos.status` has no CHECK constraint** | Drizzle's `text(..., {enum})` is TypeScript-only and emits no SQL; `'banana'` inserts fine and reads as "done". `email_tokens.purpose` has the same gap. Recorded at plan 2. |
 | H15 | **`setPrimaryPhoto` can point at another user's photo** | Verified accepted against a fresh database. Not reachable until plan 2 writes that column from user input. |
 | H16 | **Partial delete reports nothing it deleted** | A mid-chunk `DeleteObjects` failure throws after real deletions. Harmless for the sweep; materially different for account and item deletion in Tasks 16/17. |
+
+| H17 | **`total` costs a second full scan on every page** | `listItems` runs `count(*)` alongside the page. Cheap now; if it matters, return `total` only when no cursor is supplied. | plan 1 Task 13 |
+| H18 | **`total` and the page are two statements** | A concurrent insert can make them disagree by one. Cosmetic. | plan 1 Task 13 |
 
 ---
 
