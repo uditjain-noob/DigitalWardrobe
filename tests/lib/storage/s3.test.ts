@@ -132,6 +132,50 @@ describe("S3ObjectStore", () => {
     expect(listed.sort()).toEqual([original, thumb].sort());
   });
 
+  // Added by Task 11: the worker reads the stored master back to render the
+  // display and thumb versions from it, which is the one read path that is
+  // the server's own rather than a signed URL handed to a browser.
+  it("get returns the exact bytes that were put", async () => {
+    const key = trackedKey("get-user", "p1");
+    // Binary, not text: a `get` that decoded as UTF-8 somewhere in the chain
+    // would round-trip a string fine and corrupt every JPEG.
+    const buf = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x80, 0xfe, 0x01]);
+
+    await store.put(key, buf, "image/jpeg");
+
+    const got = await store.get(key);
+    expect(got).not.toBeNull();
+    expect(Buffer.compare(got as Buffer, buf)).toBe(0);
+  });
+
+  it("get returns null for an absent key rather than throwing", async () => {
+    // `processPhoto` distinguishes "the master is gone" (a permanent failure
+    // for that photo) from a transport error (worth retrying), so this has to
+    // be a value and not an exception.
+    expect(await store.get(photoKey("get-user", "never-written", "original"))).toBe(
+      null,
+    );
+  });
+
+  it("listEntries carries a last-modified timestamp for every object", async () => {
+    // The orphan sweep's age threshold is built on this timestamp and refuses
+    // to delete anything without one, so "Garage sends it" is a fact worth
+    // asserting rather than assuming — the SDK types it optional.
+    const key = trackedKey("listentries-user", "p1");
+    const before = Date.now();
+    await store.put(key, Buffer.from("e"), "image/jpeg");
+
+    const [entry] = await store.listEntries("users/listentries-user/");
+
+    expect(entry.key).toBe(key);
+    expect(entry.lastModified).toBeInstanceOf(Date);
+    // Within a minute of now in both directions: enough to prove it is this
+    // object's real write time and not a constant, while tolerating the clock
+    // skew between the storage container and this host (measured at ~78 ms).
+    const age = before - (entry.lastModified as Date).getTime();
+    expect(Math.abs(age)).toBeLessThan(60_000);
+  });
+
   it("photoKey namespaces by user and version", () => {
     expect(photoKey("u1", "p1", "thumb")).toBe("users/u1/photos/p1/thumb");
   });

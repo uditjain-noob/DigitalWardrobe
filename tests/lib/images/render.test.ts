@@ -5,6 +5,7 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 
 import {
+  measureUpright,
   renderDisplay,
   renderMaster,
   renderThumbnail,
@@ -163,5 +164,61 @@ describe("renderDisplay / renderThumbnail", () => {
 
     expect(outputMetadata.exif).toBeUndefined();
     expect(outputMetadata.orientation).toBeUndefined();
+  });
+});
+
+// Added by Task 11: the worker fills `photos.width`/`height` from this, and
+// those columns sit beside `originalBytes` — so they have to describe the
+// stored master, post-rotation, without decoding it again.
+describe("measureUpright", () => {
+  it("reports the dimensions a photo is displayed at, not the raw ones", async () => {
+    // `rotated-90.jpg` is a 600x800 file with EXIF orientation 6, so its raw
+    // header and its upright size disagree — which is the whole point.
+    const sideways = fixture("rotated-90.jpg");
+    const raw = await sharp(sideways).metadata();
+    expect(raw.width).toBe(600);
+    expect(raw.orientation).toBe(6);
+
+    expect(await measureUpright(sideways)).toEqual({ width: 800, height: 600 });
+  });
+
+  it("agrees with what render actually produces", async () => {
+    // The property that matters: the number recorded for a stored object is
+    // the number that object's pixels have. Pinned against `render` itself,
+    // for both an EXIF-bearing input and the EXIF-free master the worker
+    // really sees, so neither branch can drift.
+    for (const name of ["rotated-90.jpg", "upright.jpg", "photo.png"]) {
+      const master = await renderMaster(fixture(name));
+      expect(await measureUpright(master.buffer)).toEqual({
+        width: master.width,
+        height: master.height,
+      });
+      const rendered = await renderDisplay(fixture(name));
+      const measured = await measureUpright(fixture(name));
+      expect(measured.width / measured.height).toBeCloseTo(
+        rendered.width / rendered.height,
+        2,
+      );
+    }
+  });
+
+  it("rejects bytes that are not an image at all", async () => {
+    await expect(measureUpright(fixture("not-an-image.pdf"))).rejects.toThrow();
+  });
+
+  it("is header-only, so a truncated image still measures", async () => {
+    // Measured, and worth pinning rather than discovering later: `truncated`
+    // ends mid-scan but its dimensions live in an early marker, so this
+    // returns 400x300 while `renderDisplay` on the same bytes throws
+    // `premature end of JPEG image`. So this function is not a validity
+    // check, and the worker must not use it as one — it renders first and
+    // only records what it measured once both renditions exist.
+    expect(await measureUpright(fixture("truncated.jpg"))).toEqual({
+      width: 400,
+      height: 300,
+    });
+    await expect(renderDisplay(fixture("truncated.jpg"))).rejects.toThrow(
+      /premature end of JPEG/,
+    );
   });
 });

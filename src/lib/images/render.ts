@@ -101,3 +101,37 @@ export async function renderDisplay(input: Buffer): Promise<Rendition> {
 export async function renderThumbnail(input: Buffer): Promise<Rendition> {
   return render(input, THUMBNAIL_LONG_EDGE);
 }
+
+/**
+ * The dimensions `input` has once its EXIF orientation is applied — i.e. the
+ * size it is actually displayed at, which is what `photos.width`/`height`
+ * record.
+ *
+ * Header-only: sharp's `metadata()` reports both the raw dimensions and, in
+ * `autoOrient`, the same dimensions with the orientation tag applied, without
+ * decoding a pixel. That matters because the alternative is a full
+ * `.rotate().toBuffer()` purely to measure, which on the worker's path would
+ * mean a third decode of the master for no other purpose (NFR-1.5).
+ *
+ * The orientation handling is not dead code even though the stored master is
+ * EXIF-free by construction (measured: `renderMaster` of the sideways
+ * `rotated-90.jpg` fixture comes out 800x600 with `orientation` undefined).
+ * It is what keeps this correct for any caller handed bytes that *do* carry
+ * an orientation tag, and the `rotated-90.jpg` fixture asserts the swap
+ * directly.
+ *
+ * Throws rather than returning a `Result`: every caller already has to handle
+ * an unreadable image from the surrounding render, and there is no useful
+ * distinction here between "corrupt" and "no dimensions in the header".
+ */
+export async function measureUpright(
+  input: Buffer,
+): Promise<{ width: number; height: number }> {
+  const metadata = await openImage(input).metadata();
+  const width = metadata.autoOrient?.width ?? metadata.width;
+  const height = metadata.autoOrient?.height ?? metadata.height;
+  if (!width || !height) {
+    throw new Error("image header carries no usable dimensions");
+  }
+  return { width, height };
+}

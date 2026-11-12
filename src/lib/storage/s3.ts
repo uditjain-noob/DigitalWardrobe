@@ -9,7 +9,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 import { env } from "../../env";
-import type { ObjectStore } from "./types";
+import type { ObjectStore, StoredObject } from "./types";
 
 /**
  * S3-compatible object store. `forcePathStyle: true` and a hardcoded
@@ -56,6 +56,32 @@ export class S3ObjectStore implements ObjectStore {
         ContentType: contentType,
       }),
     );
+  }
+
+  async get(key: string): Promise<Buffer | null> {
+    try {
+      const result = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      );
+      if (!result.Body) {
+        return null;
+      }
+      // `transformToByteArray` buffers the whole object, which is what every
+      // caller wants (sharp needs a complete buffer) and is bounded by what
+      // this app stores: a 2560 px master, measured at ~2.2 MB for a 12 MP
+      // photo (NFR-3.2). It is not a general-purpose download.
+      return Buffer.from(await result.Body.transformToByteArray());
+    } catch (error) {
+      // `NoSuchKey` is the S3 code; Garage and R2 both surface it as the
+      // error's `name`. Anything else — a transport failure, a credential
+      // problem — is a real failure and must not be reported as "absent",
+      // because a caller that renders from this would then treat a storage
+      // outage as a permanently unrenderable photo.
+      if (error instanceof Error && error.name === "NoSuchKey") {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async signedGetUrl(key: string, ttlSeconds: number): Promise<string> {
@@ -110,7 +136,11 @@ export class S3ObjectStore implements ObjectStore {
   }
 
   async list(prefix: string): Promise<string[]> {
-    const keys: string[] = [];
+    return (await this.listEntries(prefix)).map((entry) => entry.key);
+  }
+
+  async listEntries(prefix: string): Promise<StoredObject[]> {
+    const entries: StoredObject[] = [];
     let continuationToken: string | undefined;
     do {
       const result = await this.client.send(
@@ -122,13 +152,21 @@ export class S3ObjectStore implements ObjectStore {
       );
       for (const object of result.Contents ?? []) {
         if (object.Key !== undefined) {
-          keys.push(object.Key);
+          entries.push({
+            key: object.Key,
+            // Measured against Garage v1.1.0: `LastModified` comes back on
+            // every listed object, with millisecond precision. It is still
+            // typed optional by the SDK, and the orphan sweep refuses to act
+            // without it, so a server that omits it costs an unreclaimed
+            // object rather than a deleted photograph.
+            lastModified: object.LastModified ?? null,
+          });
         }
       }
       continuationToken = result.IsTruncated
         ? result.NextContinuationToken
         : undefined;
     } while (continuationToken !== undefined);
-    return keys;
+    return entries;
   }
 }

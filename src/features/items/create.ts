@@ -392,10 +392,15 @@ export async function createItemFromPhoto(
   // which is the harm NFR-5.2 is about, in reverse. The photo stays
   // `pending`, a state the app already renders (FR-4.8).
   //
-  // The residual: nothing then re-enqueues it. Task 11 owns the fix, and the
-  // queue lives in the same Postgres as these rows, so the honest version is
-  // to enqueue inside the transaction above (a transactional outbox, for
-  // free) or to sweep photos left `pending`.
+  // What then recovers it: `requeueStrandedPhotos` in `src/lib/jobs/sweep.ts`
+  // re-enqueues every photo left `pending` past a threshold, so a queue
+  // outage here costs a delayed thumbnail rather than a lost one. The other
+  // option — enqueueing inside the transaction above, a transactional outbox
+  // for free since pg-boss lives in this same Postgres — was deliberately
+  // not taken: a pg-boss failure inside the callback is case 5 of the `catch`
+  // above (a real rollback with no SQLSTATE), so it would turn every queue
+  // failure into an orphaned object that only a prefix diff can find. The
+  // argument in full is at the end of `src/lib/jobs/queue.ts`.
   await enqueueProcessPhoto(photoId).catch(() => {});
 
   return ok({ itemId, photoId });

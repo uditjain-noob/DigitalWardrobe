@@ -6,17 +6,36 @@
 export type PhotoVersion = "original" | "display" | "thumb";
 
 /**
+ * One object as a listing reports it. `lastModified` is the storage server's
+ * own timestamp and is `null` when it did not send one — which the orphan
+ * sweep in `src/lib/jobs/sweep.ts` treats as "age unknown", and therefore as
+ * not reclaimable, because every safety argument it makes rests on that
+ * timestamp.
+ */
+export type StoredObject = {
+  key: string;
+  lastModified: Date | null;
+};
+
+/**
  * The object-storage boundary. Implementations are S3-compatible (Garage
  * locally, Cloudflare R2 in production) — see `src/lib/storage/s3.ts`.
  *
  * The bucket behind this interface is always private: nothing is ever made
  * public. Reads happen only through `signedGetUrl`'s short-lived, unguessable
- * URLs (NFR-3.6).
+ * URLs (NFR-3.6) — with one exception, `get`, which is for the server's own
+ * use: the worker has to read a stored master back to render from it, and
+ * signing a URL for itself to then fetch would be two round trips and a
+ * credential in a URL for no gain.
  */
 export interface ObjectStore {
   put(key: string, body: Buffer, contentType: string): Promise<void>;
+  /** The object's bytes, or `null` if there is no object under `key`. */
+  get(key: string): Promise<Buffer | null>;
   signedGetUrl(key: string, ttlSeconds: number): Promise<string>;
   delete(keys: string[]): Promise<void>;
   exists(key: string): Promise<boolean>;
   list(prefix: string): Promise<string[]>;
+  /** Like `list`, but carrying each object's own last-modified timestamp. */
+  listEntries(prefix: string): Promise<StoredObject[]>;
 }

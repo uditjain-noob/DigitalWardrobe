@@ -139,9 +139,14 @@ export const items = pgTable("items", {
  * never the upload: `original` is a downscaled master, 2560 px on the long
  * edge, upright and EXIF-free (NFR-3.2, and `renderMaster`). For a HEIC
  * upload it is rendered from the converted JPEG rather than from the
- * container (see `createItemFromPhoto`). `width`/`height` are the photo's
- * post-rotation dimensions and are therefore also the worker's to fill in —
- * the pre-rotation values `decodeUpload` reports would be wrong for every
+ * container (see `createItemFromPhoto`). `width`/`height` are the **stored
+ * master's** post-rotation dimensions — the same object `originalBytes`
+ * measures, so the three columns describe one thing rather than two. Not the
+ * `display` rendition's, which is capped at a smaller edge: a storage report
+ * pairing 1600x1200 with the master's 2.2 MB would be describing an object
+ * that does not exist. (Aspect ratio is identical either way, so nothing in
+ * the UI reads differently.) They are the worker's to fill in because the
+ * pre-rotation values `decodeUpload` reports would be wrong for every
  * sideways photo.
  *
  * `userId` is denormalised onto the photo (it is reachable through `itemId`)
