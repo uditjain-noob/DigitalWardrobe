@@ -918,6 +918,21 @@ git commit -m "feat: ownership-checked photo urls redirecting to signed storage"
 - Consumes: `env`, `items`, `photos`, `users`.
 - Produces: `checkCaps(input: { userId: string; addingBytes: number }): Promise<Result<void, 'item_cap_reached' | 'storage_cap_reached'>>`; `type ItemSummary = { id: string; displayName: string; thumbnailUrl: string; createdAt: string; processing: boolean }`; `listItems(input: { userId: string; limit: number; cursor?: string }): Promise<{ items: ItemSummary[]; nextCursor: string | null; total: number }>`.
 
+> **This task owns adding the database indexes, as one deliberate pass — there are currently
+> none.** Verified during Task 11's review: `photos` has only `photos_pkey`, and the schema
+> declares **zero** `index()` anywhere, so the stranded-photo sweep's query plans as
+> `Seq Scan on photos` with a sort, and two comments in `sweep.ts` and `worker/index.ts`
+> claiming "one indexed query" were simply false (corrected there). Harmless at this app's
+> size, which is why it is a deliberate pass here rather than an emergency — but every query
+> in this app is scoped by `userId` and none of them has an index to use.
+>
+> Cover at least: `photos (userId)`, `photos (itemId)`, `photos (status, createdAt)` for the
+> sweep, `items (userId, createdAt, id)` for `listItems`' own cursor pagination, and whatever
+> `checkCaps`' sum reads. Plan 2's filtering and search will add more; this pass is for what
+> plan 1 already queries. Generate the migration with drizzle-kit, and check the plans
+> (`EXPLAIN`) rather than assuming the planner uses what you added — a composite in the wrong
+> column order is an index the query cannot use.
+
 - [ ] **Step 1: Write the failing tests**
 
 ```ts
@@ -1191,6 +1206,16 @@ git commit -m "feat: wardrobe grid with themed cutout ground, empty and failure 
 **Interfaces:**
 - Consumes: `createItemFromPhoto`, `consumeRateLimit`, `getCurrentUser`.
 - Produces: `type QueuedUpload = { id: string; fileName: string; state: 'waiting' | 'uploading' | 'done' | 'failed'; attempts: number; error?: string }`; `createUploadQueue(opts: { concurrency: number; maxAttempts: number; upload: (file: File) => Promise<void> }): { add(files: File[]): void; items(): QueuedUpload[]; subscribe(fn: () => void): () => void; retryFailed(): void }`.
+
+> **An asynchronous writer exists, and deleting an item does not stop it.** Task 11's review
+> measured this: `processPhoto` reads the photo row once at the top, and if the row is deleted
+> while its renders are running, the two rendition puts still happen and the final scoped
+> `update` quietly affects zero rows. Today that is harmless — the objects become orphans and
+> Task 11's daily sweep reclaims them. It stops being harmless here: an in-flight job will
+> re-create `display` and `thumb` **after** a user has deleted the item and the prefix delete
+> has run, so the photograph of a deleted item survives for up to a day. Deleting must either
+> wait for or cancel in-flight work for those photo ids, or re-check after it, rather than
+> assuming a prefix delete is final.
 
 - [ ] **Step 1: Write the failing tests**
 
