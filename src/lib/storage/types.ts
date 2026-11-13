@@ -2,8 +2,16 @@
  * The three photo renditions a captured item can have in object storage.
  * `original` is stored synchronously on upload; `display` and `thumb` are
  * rendered by a later pg-boss job (plan 1 Task 11).
+ *
+ * A runtime list as well as a type, because two callers need to enumerate
+ * them rather than name one: the photo route re-checks a version arriving
+ * from a URL path, and `deletePhoto` removes every rendition a photograph
+ * could have. A second hand-written copy of the three names is how one of
+ * them survives a delete.
  */
-export type PhotoVersion = "original" | "display" | "thumb";
+export const PHOTO_VERSIONS = ["original", "display", "thumb"] as const;
+
+export type PhotoVersion = (typeof PHOTO_VERSIONS)[number];
 
 /**
  * One object as a listing reports it. `lastModified` is the storage server's

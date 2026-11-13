@@ -59,6 +59,42 @@ export function routePost(
 }
 
 /**
+ * The same, for a handler reached by a method other than GET or POST and
+ * carrying a JSON body or no body at all — plan 2 Task 8's
+ * `PATCH`/`DELETE /api/items/[itemId]/photos/[photoId]`.
+ *
+ * `body` is stringified here rather than taken as a string so a test cannot
+ * accidentally send a body the handler's `request.json()` would reject for a
+ * reason the test did not mean; pass it out as a string deliberately (via
+ * `JSON.parse`-unsafe input) only when malformed JSON *is* the case under
+ * test.
+ */
+export function routeJson(
+  url: string,
+  options: {
+    method: "PATCH" | "DELETE" | "PUT";
+    body?: unknown;
+    sessionToken?: string;
+  },
+): NextRequest {
+  const headers = new Headers();
+  if (options.sessionToken !== undefined) {
+    headers.set(
+      "cookie",
+      `${env.SESSION_COOKIE_NAME}=${encodeURIComponent(options.sessionToken)}`,
+    );
+  }
+  if (options.body !== undefined) {
+    headers.set("content-type", "application/json");
+  }
+  return new NextRequest(url, {
+    method: options.method,
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+}
+
+/**
  * The second argument an App Router handler receives. Next 15 passes `params`
  * as a promise, so a test has to hand over the same shape rather than a plain
  * object.

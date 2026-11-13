@@ -85,18 +85,32 @@ export const rateLimits = pgTable(
  * the past, or `purpose` not matching what the caller expected) all make a
  * token equally unusable — callers must treat every rejection identically.
  */
-export const emailTokens = pgTable("email_tokens", {
-  id: text("id").primaryKey(),
-  userId: uuid("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  purpose: text("purpose", { enum: ["verify", "reset"] }).notNull(),
-  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-  usedAt: timestamp("used_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
+export const emailTokens = pgTable(
+  "email_tokens",
+  {
+    id: text("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: text("purpose", { enum: ["verify", "reset"] }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    // See `photos.status` below for the whole argument. These two were the
+    // last columns whose `enum` existed only in TypeScript; they are
+    // constrained in the same migration, because leaving one of the pair
+    // behind is exactly what made it unclear whether the project constrains
+    // these columns or not.
+    check(
+      "email_tokens_purpose_check",
+      sql`${table.purpose} in ('verify', 'reset')`,
+    ),
+  ],
+);
 
 /**
  * One thing the user owns to wear (FR-2.1). Created by the upload itself, so
@@ -158,26 +172,43 @@ export const items = pgTable("items", {
  * so that every ownership check, every storage key and every cap sum reads
  * it from one place without a join.
  */
-export const photos = pgTable("photos", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  userId: uuid("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  itemId: uuid("item_id")
-    .notNull()
-    .references(() => items.id, { onDelete: "cascade" }),
-  originalBytes: integer("original_bytes").notNull(),
-  displayBytes: integer("display_bytes"),
-  thumbBytes: integer("thumb_bytes"),
-  width: integer("width"),
-  height: integer("height"),
-  status: text("status", { enum: ["pending", "ready", "failed"] })
-    .notNull()
-    .default("pending"),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
+export const photos = pgTable(
+  "photos",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    originalBytes: integer("original_bytes").notNull(),
+    displayBytes: integer("display_bytes"),
+    thumbBytes: integer("thumb_bytes"),
+    width: integer("width"),
+    height: integer("height"),
+    status: text("status", { enum: ["pending", "ready", "failed"] })
+      .notNull()
+      .default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    // The enum above is a TypeScript-only narrowing: Drizzle's
+    // `text(..., { enum })` emits no SQL at all, and `status = 'banana'`
+    // inserted fine until this constraint existed (measured, HARDENING H14).
+    // That matters because the UI derives "still processing" from
+    // `status === 'pending'` and "could not be rendered" from `'failed'`, so
+    // any third value renders as a finished photograph — the one reading
+    // nothing downstream checks for. `item_tags.source` carries the same
+    // constraint for the same reason.
+    check(
+      "photos_status_check",
+      sql`${table.status} in ('pending', 'ready', 'failed')`,
+    ),
+  ],
+);
 
 /**
  * A dimension the user describes their wardrobe along — Category, Colour,

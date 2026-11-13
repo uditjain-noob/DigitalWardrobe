@@ -143,11 +143,22 @@ export type CreateItemError =
   // request body is read.
   | "rate_limited";
 
+/** The master `prepareStoredMaster` stored, for the caller to write a row for. */
+export type StoredMaster = {
+  /** Minted here, because the object key contains it — see below. */
+  photoId: string;
+  /** The `original` key the bytes were written under. */
+  key: string;
+  /** The stored master's length, which is what `photos.originalBytes` means. */
+  bytes: number;
+};
+
 /**
- * Creates an item from one uploaded photo (FR-2.1, FR-3.x capture path).
+ * Steps 1-6 of NFR-5.2's order — everything that happens before any row
+ * exists. Verify the account, check the upload's size, decode, render the
+ * master, check the caps, store the master.
  *
- * The step order is NFR-5.2's whole implementation, so it is worth being
- * explicit about why each step is where it is:
+ * Why each step is where it is:
  *
  * 1. **Verified?** An unverified address must not be able to consume storage
  *    (NFR-7.5), so this is first and costs one indexed lookup.
@@ -165,21 +176,23 @@ export type CreateItemError =
  *    cannot leave a row pointing at an object that is not there. The worker
  *    renders `display` and `thumb` later, which is what keeps this inside
  *    NFR-2.3's five seconds.
- * 7. **Insert the item and the photo in one transaction.** Either both rows
- *    exist, with the item pointing at the photo, or neither does.
- * 8. **Enqueue.** Last, because it is the only step whose failure leaves
- *    nothing inconsistent.
  *
- * The failure directions that follow from that order: nothing before step 7
- * can leave a row behind, and the only step that can leave an object behind
- * is step 7 — so step 7 deletes the object it was given only when the
- * database has positively reported that it rejected the transaction. Any
- * other failure keeps the object: see the `catch` below for why absence of
- * evidence has to cost an orphan rather than a photograph.
+ * It is a separate function from `createItemFromPhoto` because
+ * `addPhotoToItem` (`./photos.ts`) is these same six steps attached to an
+ * existing piece rather than a new one, and the two must not be able to
+ * drift: every rule here is a rule about *a stored photograph*, not about *a
+ * new piece*. The cap seam is the sharp edge — it is marked once, here, so
+ * that filling it covers both paths. A second copy of this sequence is how an
+ * account would end up able to walk past its storage cap by adding
+ * photographs to a piece it already owns.
+ *
+ * Nothing in here writes a row, so the only thing a failure *after* it can
+ * leave behind is one stored object — which is what `discardStoredMaster`
+ * is for.
  */
-export async function createItemFromPhoto(
+export async function prepareStoredMaster(
   input: CreateItemInput,
-): Promise<Result<{ itemId: string; photoId: string }, CreateItemError>> {
+): Promise<Result<StoredMaster, CreateItemError>> {
   // A deleted account, an unknown user id and an unverified address all take
   // this one path and get the same answer, so a caller cannot learn from the
   // error whether an account exists.
@@ -215,9 +228,11 @@ export async function createItemFromPhoto(
   const master = await renderMaster(decoded.value.buffer);
 
   // ---------------------------------------------------------------------
-  // Task 13's seam. The cap check belongs exactly here — after the master is
-  // rendered, because `addingBytes` must be the *stored* size, and before the
-  // `put`, because the point of a cap is to not store the bytes. It returns
+  // Task 13's seam, and the only one — both `createItemFromPhoto` and
+  // `addPhotoToItem` reach storage through this function. The cap check
+  // belongs exactly here: after the master is rendered, because
+  // `addingBytes` must be the *stored* size, and before the `put`, because
+  // the point of a cap is to not store the bytes. It returns
   // `item_cap_reached` / `storage_cap_reached`, which are already in
   // `CreateItemError` above, so adding it is a two-line insertion here and
   // no change to this function's signature or to any caller:
@@ -227,6 +242,12 @@ export async function createItemFromPhoto(
   //     addingBytes: master.bytes,
   //   });
   //   if (!caps.ok) return err(caps.error);
+  //
+  // One thing to decide when filling it, which only matters now that a
+  // second caller exists: `item_cap_reached` counts *pieces*, and
+  // `addPhotoToItem` creates none — so the item half of the check is a
+  // refusal that path should never produce. Pass the piece's existence in,
+  // or split the two checks.
   // ---------------------------------------------------------------------
 
   // The id is minted here rather than taken from the row's `defaultRandom()`
@@ -237,8 +258,176 @@ export async function createItemFromPhoto(
   // the one ordering NFR-5.2 rules out.
   const photoId = randomUUID();
   const key = photoKey(input.userId, photoId, "original");
-  const store = getObjectStore();
-  await store.put(key, master.buffer, master.contentType);
+  await getObjectStore().put(key, master.buffer, master.contentType);
+
+  return ok({ photoId, key, bytes: master.bytes });
+}
+
+/**
+ * Deletes a master written by `prepareStoredMaster` — but only when the
+ * database has positively reported that it rejected the transaction that was
+ * meant to reference it, and the row provably is not there.
+ *
+ * A rejected `db.transaction` does *not* mean the transaction rolled back,
+ * and the three states are not two. Postgres commits and *then*
+ * acknowledges, so a failure is one of:
+ *
+ *   (a) the server rejected the transaction — it really did roll back;
+ *   (b) the rows are durable and only the acknowledgement was lost;
+ *   (c) a COMMIT is in flight, outcome not yet decided.
+ *
+ * Only (a) may delete the object. (b) and (c) must keep it, because deleting
+ * there leaves a committed row pointing at nothing — the state NFR-5.2
+ * forbids, and strictly worse than the orphan the delete exists to avoid.
+ *
+ * Asking the database "is the row there?" cannot separate (a) from (c):
+ * measured on this project's Postgres, `transaction_isolation` is
+ * `read committed`, so a probe on another pooled connection reads an
+ * in-flight COMMIT as *absent* — confidently, and wrongly. (The re-review
+ * reproduced exactly that: `photos=1, objects=0`.)
+ *
+ * So the authorisation comes from the error instead, and the default is
+ * inverted: delete only on **positive evidence of rollback**, which is a
+ * server `ErrorResponse` carrying a SQLSTATE. Absence of evidence then costs
+ * an orphaned object, which is recoverable, instead of a photograph, which
+ * is not.
+ *
+ * What that trades away, enumerated rather than summarised — an earlier
+ * version of this comment named one case, and there are five. Every row
+ * below is a genuine rollback (or a transaction that never began) which this
+ * code now keeps the object for:
+ *
+ *   1. the transaction's backend terminated mid-transaction — a Postgres
+ *      restart, an OOM kill on the one box where Postgres shares memory
+ *      with the image decoder, `pg_terminate_backend`. The common one,
+ *      and the only one that *changed direction* relative to the row
+ *      probe, which got it right. Measured: the escaping chain is
+ *      "Failed query: rollback" wrapping one of three bare transport
+ *      messages (`… is not queryable`, `terminating connection due to
+ *      administrator command`, `Connection terminated unexpectedly`) with
+ *      no SQLSTATE anywhere in it. Pinned by the
+ *      `leaves an orphaned object …` test.
+ *   2. a pool-acquisition timeout inside `db.transaction` — Drizzle calls
+ *      `pool.connect()` there, so `connectionTimeoutMillis` expiring
+ *      under contention lands here as a bare
+ *      `Error: timeout exceeded when trying to connect`, no SQLSTATE.
+ *      `BEGIN` was never issued, so the rows certainly never existed.
+ *      This one is *also* new, and not because of the inversion: before
+ *      `src/db/index.ts` set `connectionTimeoutMillis` the acquisition
+ *      waited instead, eventually got a connection, and the probe then
+ *      answered "absent" correctly. Bounding the wait bought the fix in
+ *      that file and paid for it here, in orphans.
+ *   3. `ECONNREFUSED`, or a connect-time server FATAL such as `3D000`,
+ *      inside `db.transaction` — same shape, same "no `BEGIN`" argument.
+ *      Unchanged in direction: the old probe could not reach the database
+ *      either, so it also kept the object.
+ *   4. `statement_timeout` or `pg_cancel_backend` → `57014`, thrown away
+ *      by the class-57 exclusion. Not reachable today; see
+ *      `SESSION_LOSS_CLASSES` above for why, and for what changing it
+ *      would cost.
+ *   5. a non-database exception thrown inside the callback — programmer
+ *      error only, today. It stops being only that if the
+ *      transactional-outbox note at the end of `createItemFromPhoto` is ever
+ *      acted on: a pg-boss `send` failure inside the transaction is
+ *      exactly this shape — real rollback, no SQLSTATE, orphan every
+ *      time.
+ *
+ * Each costs one object of at most ~2.8 MB on the operator's storage bill,
+ * is invisible to Task 13's cap (which sums `photos` rows), and is swept
+ * by Task 11. Against that: across ~24 probed failure shapes there is no
+ * reachable one where this code deletes a photograph whose rows survived.
+ *
+ * One shape this cannot see, for completeness: `COMMIT` on an
+ * already-aborted transaction does not reject — Postgres answers
+ * `command: ROLLBACK` — so a callback that swallowed a statement error and
+ * returned normally would make the caller return `ok` with no rows at all,
+ * and nothing here would run. Not reachable while a transaction callback
+ * awaits all of its statements and catches nothing.
+ *
+ * Never throws: it is only ever called from a `catch`, and its own failure
+ * must not replace the error being handled with a storage error from the
+ * cleanup path.
+ */
+export async function discardStoredMaster(input: {
+  error: unknown;
+  userId: string;
+  photoId: string;
+  key: string;
+}): Promise<void> {
+  const rollback = rollbackEvidence(input.error);
+
+  // Kept as a veto, not as the authorisation. It is the only check that
+  // looks at durable state rather than at an error shape, it costs one
+  // indexed read on a path that has already failed, and it covers the case
+  // where the SQLSTATE reasoning above turns out to be wrong about some
+  // code. A probe that cannot run resolves to "may have landed", so a
+  // database that has become unreachable — or a connection acquisition that
+  // hits `connectionTimeoutMillis` — keeps the object too.
+  const rowLanded =
+    rollback === null
+      ? true
+      : await db
+          .select({ id: photos.id })
+          .from(photos)
+          // Scoped by `userId` as well as by id, per CLAUDE.md's
+          // one-boundary rule. Redundant in fact — `photoId` came from
+          // `randomUUID()` in `prepareStoredMaster`, so no other user's row
+          // can carry it — and that is the point: the convention stays
+          // mechanical rather than argued.
+          .where(and(eq(photos.id, input.photoId), eq(photos.userId, input.userId)))
+          .then(
+            (rows) => rows.length > 0,
+            () => true,
+          );
+
+  if (rollback !== null && !rowLanded) {
+    // Nothing references the object and nothing ever will, so delete it —
+    // but never at the cost of the real error: a failing delete leaves one
+    // orphaned object, while letting its rejection escape would replace the
+    // diagnosable cause with a storage error from the cleanup path.
+    //
+    // What an orphan actually costs, since the comment here once had it
+    // backwards: it is *not* charged to the user. Task 13 sums
+    // `originalBytes + displayBytes + thumbBytes` over the user's `photos`
+    // rows, so an object with no row is invisible to `checkCaps` and shows
+    // up only on the operator's object-storage bill. The only handle on it
+    // is a key containing a `photoId` no row will ever have, so finding one
+    // means listing `users/{userId}/photos/` and diffing against
+    // `photos.id` — which is what Task 11's sweep does.
+    await getObjectStore()
+      .delete([input.key])
+      .catch(() => {});
+  }
+}
+
+/**
+ * Creates an item from one uploaded photo (FR-2.1, FR-3.x capture path).
+ *
+ * The step order is NFR-5.2's whole implementation. Steps 1-6 — verify,
+ * size, decode, render, caps, store — are `prepareStoredMaster`, which
+ * documents why each is where it is and which `addPhotoToItem` shares. What
+ * is left here is what is specific to creating a *piece*:
+ *
+ * 7. **Insert the item and the photo in one transaction.** Either both rows
+ *    exist, with the item pointing at the photo, or neither does.
+ * 8. **Enqueue.** Last, because it is the only step whose failure leaves
+ *    nothing inconsistent.
+ *
+ * The failure directions that follow from that order: nothing before step 7
+ * can leave a row behind, and the only step that can leave an object behind
+ * is step 7 — so step 7 deletes the object it was given only when the
+ * database has positively reported that it rejected the transaction. Any
+ * other failure keeps the object: see `discardStoredMaster` for why absence
+ * of evidence has to cost an orphan rather than a photograph.
+ */
+export async function createItemFromPhoto(
+  input: CreateItemInput,
+): Promise<Result<{ itemId: string; photoId: string }, CreateItemError>> {
+  const prepared = await prepareStoredMaster(input);
+  if (!prepared.ok) {
+    return err(prepared.error);
+  }
+  const { photoId, key, bytes } = prepared.value;
 
   let itemId: string;
   try {
@@ -251,7 +440,7 @@ export async function createItemFromPhoto(
         id: photoId,
         userId: input.userId,
         itemId: item.id,
-        originalBytes: master.bytes,
+        originalBytes: bytes,
         status: "pending",
         // `width`/`height` stay null: `decoded.value` reports pre-rotation
         // dimensions, and the worker has the post-rotation ones.
@@ -263,125 +452,7 @@ export async function createItemFromPhoto(
       return item.id;
     });
   } catch (error) {
-    // A rejected `db.transaction` does *not* mean the transaction rolled
-    // back, and the three states are not two. Postgres commits and *then*
-    // acknowledges, so a failure here is one of:
-    //
-    //   (a) the server rejected the transaction — it really did roll back;
-    //   (b) the rows are durable and only the acknowledgement was lost;
-    //   (c) a COMMIT is in flight, outcome not yet decided.
-    //
-    // Only (a) may delete the object. (b) and (c) must keep it, because
-    // deleting there leaves a committed row pointing at nothing — the state
-    // NFR-5.2 forbids, and strictly worse than the orphan the delete exists
-    // to avoid.
-    //
-    // Asking the database "is the row there?" cannot separate (a) from (c):
-    // measured on this project's Postgres, `transaction_isolation` is
-    // `read committed`, so a probe on another pooled connection reads an
-    // in-flight COMMIT as *absent* — confidently, and wrongly. (The
-    // re-review reproduced exactly that: `photos=1, objects=0`.)
-    //
-    // So the authorisation comes from the error instead, and the default is
-    // inverted: delete only on **positive evidence of rollback**, which is a
-    // server `ErrorResponse` carrying a SQLSTATE. Absence of evidence then
-    // costs an orphaned object, which is recoverable, instead of a
-    // photograph, which is not.
-    //
-    // What that trades away, enumerated rather than summarised — an earlier
-    // version of this comment named one case, and there are five. Every row
-    // below is a genuine rollback (or a transaction that never began) which
-    // this code now keeps the object for:
-    //
-    //   1. the transaction's backend terminated mid-transaction — a Postgres
-    //      restart, an OOM kill on the one box where Postgres shares memory
-    //      with the image decoder, `pg_terminate_backend`. The common one,
-    //      and the only one that *changed direction* relative to the row
-    //      probe, which got it right. Measured: the escaping chain is
-    //      "Failed query: rollback" wrapping one of three bare transport
-    //      messages (`… is not queryable`, `terminating connection due to
-    //      administrator command`, `Connection terminated unexpectedly`) with
-    //      no SQLSTATE anywhere in it. Pinned by the
-    //      `leaves an orphaned object …` test.
-    //   2. a pool-acquisition timeout inside `db.transaction` — Drizzle calls
-    //      `pool.connect()` there, so `connectionTimeoutMillis` expiring
-    //      under contention lands here as a bare
-    //      `Error: timeout exceeded when trying to connect`, no SQLSTATE.
-    //      `BEGIN` was never issued, so the rows certainly never existed.
-    //      This one is *also* new, and not because of the inversion: before
-    //      `src/db/index.ts` set `connectionTimeoutMillis` the acquisition
-    //      waited instead, eventually got a connection, and the probe then
-    //      answered "absent" correctly. Bounding the wait bought the fix in
-    //      that file and paid for it here, in orphans.
-    //   3. `ECONNREFUSED`, or a connect-time server FATAL such as `3D000`,
-    //      inside `db.transaction` — same shape, same "no `BEGIN`" argument.
-    //      Unchanged in direction: the old probe could not reach the database
-    //      either, so it also kept the object.
-    //   4. `statement_timeout` or `pg_cancel_backend` → `57014`, thrown away
-    //      by the class-57 exclusion. Not reachable today; see
-    //      `SESSION_LOSS_CLASSES` above for why, and for what changing it
-    //      would cost.
-    //   5. a non-database exception thrown inside the callback — programmer
-    //      error only, today. It stops being only that if the
-    //      transactional-outbox note at the end of this function is ever
-    //      acted on: a pg-boss `send` failure inside the transaction is
-    //      exactly this shape — real rollback, no SQLSTATE, orphan every
-    //      time.
-    //
-    // Each costs one object of at most ~2.8 MB on the operator's storage bill,
-    // is invisible to Task 13's cap (which sums `photos` rows), and is swept
-    // by Task 11. Against that: across ~24 probed failure shapes there is no
-    // reachable one where this code deletes a photograph whose rows survived.
-    //
-    // One shape this `catch` cannot see, for completeness: `COMMIT` on an
-    // already-aborted transaction does not reject — Postgres answers
-    // `command: ROLLBACK` — so a callback that swallowed a statement error and
-    // returned normally would make this function return `ok` with no rows at
-    // all, and nothing here would run. Not reachable while the callback above
-    // awaits all three of its statements and catches nothing.
-    const rollback = rollbackEvidence(error);
-
-    // Kept as a veto, not as the authorisation. It is the only check that
-    // looks at durable state rather than at an error shape, it costs one
-    // indexed read on a path that has already failed, and it covers the case
-    // where the SQLSTATE reasoning above turns out to be wrong about some
-    // code. A probe that cannot run resolves to "may have landed", so a
-    // database that has become unreachable — or a connection acquisition that
-    // hits `connectionTimeoutMillis` — keeps the object too.
-    const rowLanded =
-      rollback === null
-        ? true
-        : await db
-            .select({ id: photos.id })
-            .from(photos)
-            // Scoped by `userId` as well as by id, per CLAUDE.md's
-            // one-boundary rule. Redundant in fact — `photoId` came from
-            // `randomUUID()` a few statements above, so no other user's row
-            // can carry it — and that is the point: the convention stays
-            // mechanical rather than argued.
-            .where(and(eq(photos.id, photoId), eq(photos.userId, input.userId)))
-            .then(
-              (rows) => rows.length > 0,
-              () => true,
-            );
-
-    if (rollback !== null && !rowLanded) {
-      // Nothing references the object and nothing ever will, so delete it —
-      // but never at the cost of the real error: a failing delete leaves one
-      // orphaned object, while letting its rejection escape would replace the
-      // diagnosable cause with a storage error from the cleanup path.
-      //
-      // What an orphan actually costs, since the comment here once had it
-      // backwards: it is *not* charged to the user. Task 13 sums
-      // `originalBytes + displayBytes + thumbBytes` over the user's `photos`
-      // rows, so an object with no row is invisible to `checkCaps` and shows
-      // up only on the operator's object-storage bill. The only handle on it
-      // is a key containing a `photoId` no row will ever have, so finding one
-      // means listing `users/{userId}/photos/` and diffing against
-      // `photos.id` — which is what Task 11's sweep does.
-      await store.delete([key]).catch(() => {});
-    }
-
+    await discardStoredMaster({ error, userId: input.userId, photoId, key });
     throw error;
   }
 
@@ -397,10 +468,11 @@ export async function createItemFromPhoto(
   // outage here costs a delayed thumbnail rather than a lost one. The other
   // option — enqueueing inside the transaction above, a transactional outbox
   // for free since pg-boss lives in this same Postgres — was deliberately
-  // not taken: a pg-boss failure inside the callback is case 5 of the `catch`
-  // above (a real rollback with no SQLSTATE), so it would turn every queue
-  // failure into an orphaned object that only a prefix diff can find. The
-  // argument in full is at the end of `src/lib/jobs/queue.ts`.
+  // not taken: a pg-boss failure inside the callback is case 5 of
+  // `discardStoredMaster`'s list (a real rollback with no SQLSTATE), so it
+  // would turn every queue failure into an orphaned object that only a
+  // prefix diff can find. The argument in full is at the end of
+  // `src/lib/jobs/queue.ts`.
   await enqueueProcessPhoto(photoId).catch(() => {});
 
   return ok({ itemId, photoId });

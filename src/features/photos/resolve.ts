@@ -2,8 +2,14 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "../../db";
 import { photos } from "../../db/schema";
-import { getObjectStore, photoKey, type PhotoVersion } from "../../lib/storage";
+import {
+  getObjectStore,
+  PHOTO_VERSIONS,
+  photoKey,
+  type PhotoVersion,
+} from "../../lib/storage";
 import { err, ok, type Result } from "../../shared/result";
+import { isUuid } from "../../shared/uuid";
 
 /**
  * How long a redirect target stays valid. Short enough that a URL copied out
@@ -12,23 +18,9 @@ import { err, ok, type Result } from "../../shared/result";
  */
 export const SIGNED_URL_TTL_SECONDS = 300;
 
-/** The three renditions, as a runtime set — `PhotoVersion` is types only. */
-const PHOTO_VERSIONS: readonly PhotoVersion[] = ["original", "display", "thumb"];
-
 export function isPhotoVersion(value: string): value is PhotoVersion {
   return (PHOTO_VERSIONS as readonly string[]).includes(value);
 }
-
-/**
- * UUID shape, any version. Not validation for its own sake: `photos.id` is a
- * Postgres `uuid` column, so a malformed id reaches the server and raises
- * SQLSTATE 22P02 (`invalid input syntax for type uuid`) — measured — which
- * would escape this function as a thrown error and the route as a 500. That
- * is both a crash on a path any stranger can reach and an answer that
- * distinguishes "malformed" from "not yours", so the shape check happens
- * before the query and takes the same `not_found` path as everything else.
- */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type ResolvePhotoInput = {
   userId: string;
@@ -69,7 +61,10 @@ export type ResolvePhotoInput = {
 export async function resolvePhotoUrl(
   input: ResolvePhotoInput,
 ): Promise<Result<{ url: string }, "not_found">> {
-  if (!isPhotoVersion(input.version) || !UUID.test(input.photoId)) {
+  // The id's shape is checked before the query for the reason `isUuid`'s own
+  // comment gives: a malformed id otherwise raises 22P02 and answers
+  // differently from "not yours".
+  if (!isPhotoVersion(input.version) || !isUuid(input.photoId)) {
     return err("not_found");
   }
 
