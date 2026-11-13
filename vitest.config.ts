@@ -7,13 +7,16 @@ import { defineConfig } from "vitest/config";
 // `scripts/test-db.sh`. A real DATABASE_URL etc. already in the environment
 // (e.g. in CI) always wins.
 const testEnvDefaults: Record<string, string> = {
-  DATABASE_URL: "postgres://wardrobe:wardrobe@localhost:5432/wardrobe_test",
+  // `TEST_SUFFIX` must match the one `scripts/test-db.sh` provisioned with:
+  // it gives a parallel run its own database and bucket. Unset, these are
+  // exactly the values they always were.
+  DATABASE_URL: `postgres://wardrobe:wardrobe@localhost:5432/wardrobe_test${process.env.TEST_SUFFIX ?? ""}`,
   S3_ENDPOINT: "http://localhost:3900",
   // Not "wardrobe": the suite must not share a bucket with the dev app.
   // The test database is separate, so every dev object looks like a row-less
   // orphan to `reclaimOrphanedPhotoObjects`, which deleted the local
   // wardrobe's photographs on every run until Task 16 measured it.
-  S3_BUCKET: "wardrobe-test",
+  S3_BUCKET: `wardrobe-test${(process.env.TEST_SUFFIX ?? "").replaceAll("_", "-")}`,
   S3_ACCESS_KEY_ID: "GKdeadbeefdeadbeefdeadbeef",
   S3_SECRET_ACCESS_KEY: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
   RESEND_API_KEY: "test_resend_key",
@@ -21,6 +24,8 @@ const testEnvDefaults: Record<string, string> = {
   SESSION_COOKIE_NAME: "wardrobe_session",
   MAX_ITEMS_PER_ACCOUNT: "1000",
   MAX_STORAGE_BYTES_PER_ACCOUNT: "5368709120",
+  MAX_TAG_TYPES_PER_ACCOUNT: "50",
+  MAX_TAGS_PER_ACCOUNT: "1000",
   CAP_EXEMPT_EMAILS: "",
 };
 

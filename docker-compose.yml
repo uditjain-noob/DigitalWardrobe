@@ -66,7 +66,9 @@ services:
       # Keep in sync with .env.example / vitest.config.ts's S3_* defaults.
       S3_BUCKET: "wardrobe"
       # The suite uses its own bucket; see garage-init.sh for why that matters.
-      S3_TEST_BUCKET: "wardrobe-test"
+      # Overridable so a parallel test run can have its own bucket; see
+      # scripts/test-db.sh's TEST_SUFFIX.
+      S3_TEST_BUCKET: "${S3_TEST_BUCKET:-wardrobe-test}"
       S3_ACCESS_KEY_ID: "GKdeadbeefdeadbeefdeadbeef"
       S3_SECRET_ACCESS_KEY: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
     volumes:

@@ -6,7 +6,25 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PG_USER="wardrobe"
-TEST_DB_NAME="wardrobe_test"
+
+# `TEST_SUFFIX` gives one test run its own database and its own object-store
+# bucket, so two suites can run at once without destroying each other.
+#
+# Unset, everything below is exactly what it was: `wardrobe_test` and
+# `wardrobe-test`. Set to e.g. `_a`, it becomes `wardrobe_test_a` and
+# `wardrobe-test-a`.
+#
+# Both halves are needed, and the bucket is the half that is easy to forget.
+# Two runs sharing a bucket but holding separate databases recreate H22
+# between themselves: every object written by run A has no row in run B's
+# database, so B's `reclaimOrphanedPhotoObjects` correctly identifies them as
+# orphans and deletes them — and A fails in a way that looks like flakiness.
+# That bug cost real time once already; it is not worth meeting again between
+# two agents.
+TEST_SUFFIX="${TEST_SUFFIX:-}"
+TEST_DB_NAME="wardrobe_test${TEST_SUFFIX}"
+# Buckets cannot contain underscores, so the suffix is dashed for the bucket.
+TEST_BUCKET="wardrobe-test${TEST_SUFFIX//_/-}"
 # Keep in sync with vitest.config.ts's DATABASE_URL fallback.
 TEST_DATABASE_URL="postgres://${PG_USER}:wardrobe@localhost:5432/${TEST_DB_NAME}"
 
@@ -19,8 +37,8 @@ docker compose up -d postgres
 # when no test exercised storage — a failure here now fails the harness.
 echo "test-db: ensuring garage is up"
 docker compose up -d garage
-echo "test-db: provisioning garage bucket and access key"
-docker compose up -d garage-init
+echo "test-db: provisioning garage buckets and access key (test bucket: ${TEST_BUCKET})"
+S3_TEST_BUCKET="$TEST_BUCKET" docker compose up -d garage-init
 docker compose wait garage-init
 
 echo "test-db: waiting for postgres to accept connections"
@@ -35,6 +53,7 @@ if ! docker compose exec -T postgres psql -U "$PG_USER" -tAc \
 fi
 
 export DATABASE_URL="$TEST_DATABASE_URL"
+export S3_BUCKET="$TEST_BUCKET"
 
 # schema.ts is empty until Task 2, so drizzle/meta/_journal.json (committed)
 # lists zero migrations. drizzle-kit migrate no-ops cleanly against that —
