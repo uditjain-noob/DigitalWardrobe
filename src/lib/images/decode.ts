@@ -707,6 +707,45 @@ function declaredCanvasPixels(buf: Buffer): number | null {
  * rather than to a hard failure.
  */
 let heicConvertPath: string | null = null;
+
+/**
+ * The specifier is assembled rather than written, the `resolve` call is made
+ * through a variable rather than as `require.resolve("…")`, and
+ * `createRequire` is fetched from `process.getBuiltinModule` rather than
+ * from the static import. All three are load-bearing, and all three were
+ * measured at plan 1 Task 16 — the first task whose *route* pulled this file
+ * into the Next build graph, which is why none of it showed up before.
+ *
+ * What the bundler did to this function, in the order it was found:
+ *
+ * 1. Turbopack recognises `<require>.resolve(<string literal>)` and replaces
+ *    it with **its own numeric module id**. The built chunk read
+ *    `try{return v=90501}`, the child was started with `argv[1] = 90501`,
+ *    `require(90501)` threw, and *every HEIC came back `corrupt_image`* from
+ *    `next start` — while `next dev`, the worker and the whole suite decoded
+ *    the same file happily.
+ * 2. `serverExternalPackages: ["heic-convert"]` does **not** fix it, which
+ *    is why `next.config.ts` does not carry it: with the package external
+ *    the rewrite still happened and the id merely changed to 90785. Once
+ *    (1) and (3) were fixed the option became inert — with no literal left,
+ *    `heic-convert` is not in the build graph at all, and the clean build
+ *    emits no warning with or without it.
+ * 3. With the call shape disguised, the build compiled `createRequire(base)`
+ *    itself to `(void 0)` — the static `node:module` import does not survive
+ *    — so both attempts threw and the function degraded to its
+ *    bare-specifier fallback. That *happens* to work, because `node -e`
+ *    resolves a bare specifier from the cwd, but it is exactly the cwd
+ *    dependence the fallback exists to be a last resort for, reached
+ *    silently on every photograph.
+ *
+ * `process.getBuiltinModule` is the fix for (3): a runtime lookup of a
+ * builtin, with nothing for a bundler to rewrite. Verified in the built
+ * chunk, and behaviourally in the way that separates a real resolve from the
+ * fallback — `next start` run from `/tmp`, where a bare specifier cannot
+ * resolve, still answers 201 to a HEIC upload.
+ */
+const HEIC_PACKAGE = ["heic", "convert"].join("-");
+
 function resolveHeicConvert(): string {
   if (heicConvertPath !== null) {
     return heicConvertPath;
@@ -714,13 +753,17 @@ function resolveHeicConvert(): string {
   const bases = [import.meta.url, pathToFileURL(path.join(process.cwd(), "package.json")).href];
   for (const base of bases) {
     try {
-      heicConvertPath = createRequire(base).resolve("heic-convert");
+      const requireFrom =
+        process.getBuiltinModule("node:module").createRequire ?? createRequire;
+      const resolveSpecifier: (specifier: string) => string =
+        requireFrom(base).resolve;
+      heicConvertPath = resolveSpecifier(HEIC_PACKAGE);
       return heicConvertPath;
     } catch {
       // Try the next base.
     }
   }
-  heicConvertPath = "heic-convert";
+  heicConvertPath = HEIC_PACKAGE;
   return heicConvertPath;
 }
 

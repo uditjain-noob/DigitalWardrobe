@@ -34,6 +34,31 @@ export function routeRequest(
 }
 
 /**
+ * The same, for a handler that reads a request body — Task 16's upload
+ * route, which takes a `multipart/form-data` POST.
+ *
+ * `FormData` is handed straight to `NextRequest`: `Request` serialises it and
+ * sets the multipart `content-type` with its own boundary, so the handler's
+ * `request.formData()` parses exactly the shape a browser's `fetch` would
+ * have sent. Measured before being relied on, because a hand-written
+ * multipart body with a mismatched boundary parses as empty rather than
+ * failing.
+ */
+export function routePost(
+  url: string,
+  options: { body: FormData; sessionToken?: string },
+): NextRequest {
+  const headers = new Headers();
+  if (options.sessionToken !== undefined) {
+    headers.set(
+      "cookie",
+      `${env.SESSION_COOKIE_NAME}=${encodeURIComponent(options.sessionToken)}`,
+    );
+  }
+  return new NextRequest(url, { method: "POST", body: options.body, headers });
+}
+
+/**
  * The second argument an App Router handler receives. Next 15 passes `params`
  * as a promise, so a test has to hand over the same shape rather than a plain
  * object.
