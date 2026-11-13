@@ -9,7 +9,11 @@ import { defineConfig } from "vitest/config";
 const testEnvDefaults: Record<string, string> = {
   DATABASE_URL: "postgres://wardrobe:wardrobe@localhost:5432/wardrobe_test",
   S3_ENDPOINT: "http://localhost:3900",
-  S3_BUCKET: "wardrobe",
+  // Not "wardrobe": the suite must not share a bucket with the dev app.
+  // The test database is separate, so every dev object looks like a row-less
+  // orphan to `reclaimOrphanedPhotoObjects`, which deleted the local
+  // wardrobe's photographs on every run until Task 16 measured it.
+  S3_BUCKET: "wardrobe-test",
   S3_ACCESS_KEY_ID: "GKdeadbeefdeadbeefdeadbeef",
   S3_SECRET_ACCESS_KEY: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
   RESEND_API_KEY: "test_resend_key",
