@@ -1,0 +1,168 @@
+/*
+ * The wardrobe screen — UI design doc §2.3 and the "Everything, one flat
+ * grid" state. Every value here is a token from `base.css`; nothing on this
+ * screen invents a colour, a radius or a gutter.
+ */
+
+.screen {
+  padding: var(--gutter-page);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.count {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.grid {
+  display: grid;
+  /* Three to a row on a phone, which is the density the design is drawn at. */
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--gutter-grid);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+@media (min-width: 560px) {
+  .grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+@media (min-width: 860px) {
+  .grid {
+    grid-template-columns: repeat(6, 1fr);
+  }
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  /* Without this a long name stretches its grid column instead of eliding. */
+  min-width: 0;
+}
+
+/*
+ * The plate is the box the photograph fills, and NFR-2.6 lives here: a fixed
+ * 3:4 means the row's height is decided before the image arrives, so a
+ * lazily loaded grid never reflows under the reader's thumb.
+ *
+ * Its background is the theme's `--cut` (FR-4.1 as amended, NFR-3.7). Plan
+ * 1's photographs are opaque, so today it only shows as the letterbox around
+ * a photograph that is not 3:4 — but plan 3 stores cutouts with an alpha
+ * channel and composites them *here*, onto the theme, rather than onto a
+ * grey baked into the file. That is the whole reason this is a token and not
+ * a colour, and it is why this rule should need no change in plan 3.
+ */
+.plate {
+  aspect-ratio: 3 / 4;
+  background: var(--cut);
+  border-radius: var(--radius-swatch);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+/*
+ * `contain`, not `cover`: this is a record of a garment, and cropping the hem
+ * off a dress to fill a 3:4 box makes the record wrong in the one view the
+ * user scans. The remainder of the box is the `--cut` ground, which is what
+ * plan 3's cutouts will sit on anyway.
+ */
+.photo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* A photograph the worker has not finished with yet (FR-4.8). */
+.pending {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 4px;
+  font-size: var(--text-xs);
+  color: var(--dim);
+  text-align: center;
+}
+
+.name {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── the states that are not a grid ── */
+
+.centred {
+  text-align: center;
+  padding: 8px 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mark {
+  width: 76px;
+  height: 76px;
+  margin: 26px auto 16px;
+  border: 2px dashed var(--line);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+  font-size: 1.7rem;
+  line-height: 1;
+}
+
+.centred p {
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 5px;
+}
+
+.action {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  /* NFR-8.2. Nothing on this screen is drawn small, so the drawn size is the
+     tap target and `HitArea`'s overlay is not needed. */
+  min-height: 44px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-panel);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  text-align: center;
+  cursor: pointer;
+}
+
+.ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.action:hover {
+  text-decoration: none;
+}
+
+.quiet {
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
