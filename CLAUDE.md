@@ -116,7 +116,33 @@ service.
   the same code path, so "not found" never confirms existence.
 - Vitest against a **real** Postgres and Garage from `docker-compose.yml`. No mocking the
   database.
-- **One commit per task**, message in the plan's final step.
+- **One commit per task**, message in the plan's final step. **Stage by path and commit with
+  `--only`; never `git add -A`** — the plans say `git add -A` in 57 places and that
+  instruction is overridden here. Work is now often done by several agents at once, and
+  `git add -A` from any one of them sweeps every other's half-finished files into its commit.
+  That happened **three times in one session** before this rule existed; the last occurrence
+  put 13 files and 3,844 insertions into a commit that should have held two files. The form
+  that works in this tree, including for new files:
+
+  ```bash
+  git add <paths> && git commit --only -- <paths>
+  ```
+
+  `git commit -- <paths>` alone fails for a file git has not seen before, which is why the
+  `git add` comes first. If you are swept anyway, `git reset --soft HEAD~1 && git reset`
+  returns the other agent's work to the working tree untouched.
+
+- **Only one agent at a time may modify `src/db/schema.ts`.** It is the one file nearly every
+  task touches, and a column added mid-run breaks the other agent's fixtures in a way that
+  looks like its own bug: Drizzle names every column in a multi-row insert, so an unexpected
+  column raises SQLSTATE 42703 and turns a whole suite red at once. That cost one task its
+  entire mutation sweep, which silently measured nothing. Before dispatching tasks in
+  parallel, read their `Files: Modify` lists; if two name the schema, run them in sequence.
+
+- **Parallel test runs need `TEST_SUFFIX`.** `TEST_SUFFIX=_b npm test` gives a run its own
+  database *and* its own bucket. Both halves matter: two runs sharing a bucket but holding
+  separate databases delete each other's objects, because each one's orphan sweep correctly
+  identifies the other's as rubbish. Unset, everything is exactly as it was.
 - The dev `docker-compose.yml` is the file production runs. Do not add a dev-only service
   that production would need a different topology to replace.
 
