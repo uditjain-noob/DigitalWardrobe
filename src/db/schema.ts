@@ -1,12 +1,17 @@
 // Drizzle table definitions.
+import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  boolean,
+  check,
   customType,
+  index,
   integer,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -173,3 +178,150 @@ export const photos = pgTable("photos", {
     .notNull()
     .defaultNow(),
 });
+
+/**
+ * A dimension the user describes their wardrobe along — Category, Colour,
+ * Fabric, Season (FR-5.1). The four built-ins and the General type arrive as
+ * **seed rows, not schema** (NFR-9.3): a built-in row has exactly the shape
+ * of a user-created one, and `builtin` governs nothing but a label and the
+ * refusal to hard-delete. Hiding one (FR-5.4) sets `hidden` and keeps its
+ * data.
+ *
+ * The five rule columns are FR-5.7 (`multiValue` — one tag from this type per
+ * piece, or several), FR-5.8 (`appliesToItems` / `appliesToOutfits`) and
+ * FR-5.9 (`autofillSuggest` — autofill may propose values here at all;
+ * `autofillInvent` — it may propose names that do not exist yet).
+ *
+ * `position` orders types for display and for reordering (FR-5.3). It is also
+ * the only thing that makes the shipped order reproducible: every seeded row
+ * is inserted in one transaction, and `now()` is the transaction timestamp,
+ * so `created_at` is identical across all of them to the microsecond.
+ *
+ * The unique index is on `lower(name)`, not on `name`: "Shirt" and "shirt"
+ * are the same dimension to a person, and a vocabulary that fragments by
+ * capitalisation stops being trustworthy (FR-5.12's reason for existing).
+ * Enforcing it here rather than in application code means no read-then-write
+ * race can slip a duplicate past it. The index leads with `user_id`, so it
+ * also serves the per-account lookups and the `user_id` foreign key.
+ */
+export const tagTypes = pgTable(
+  "tag_types",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description"),
+    builtin: boolean("builtin").notNull().default(false),
+    hidden: boolean("hidden").notNull().default(false),
+    position: integer("position").notNull().default(0),
+    multiValue: boolean("multi_value").notNull().default(true),
+    appliesToItems: boolean("applies_to_items").notNull().default(true),
+    appliesToOutfits: boolean("applies_to_outfits").notNull().default(false),
+    autofillSuggest: boolean("autofill_suggest").notNull().default(true),
+    autofillInvent: boolean("autofill_invent").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("tag_types_user_id_lower_name_unique").on(
+      table.userId,
+      sql`lower(${table.name})`,
+    ),
+  ],
+);
+
+/**
+ * One value inside a tag type (FR-5.5, FR-5.6). `description` is the user's
+ * own words for what the tag means — the thing that makes "work-ok" legible
+ * to a person later and to autofill at all (FR-6.3). It is deliberately not
+ * sanitised: it is user text that plan 3 places into a provider request, and
+ * escaping is that adapter's job (NFR-4.10); stripping characters here would
+ * corrupt legitimate descriptions.
+ *
+ * Unique on `(user_id, tag_type_id, lower(name))`: the same name may exist in
+ * two different types ("black" is a Colour and could be a Pattern), but not
+ * twice in one, case-insensitively. Leading with `user_id` and `tag_type_id`
+ * also serves "every tag in this type for this account", which is how the
+ * tagging sheet reads the vocabulary.
+ *
+ * `position` carries the shipped order of a built-in type's values — see
+ * `tagTypes.position` for why `created_at` cannot. User-created tags all take
+ * the default and are ordered by the caller (`listTags` ranks by item count).
+ */
+export const tags = pgTable(
+  "tags",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tagTypeId: uuid("tag_type_id")
+      .notNull()
+      .references(() => tagTypes.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description"),
+    position: integer("position").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("tags_user_id_tag_type_id_lower_name_unique").on(
+      table.userId,
+      table.tagTypeId,
+      sql`lower(${table.name})`,
+    ),
+    // The unique index above leads with `user_id`, so it cannot serve the
+    // `tag_type_id` foreign key's own lookups — deleting a tag type has to
+    // find its children, and so does any "tags of this type" read that does
+    // not already know the owner.
+    index("tags_tag_type_id_idx").on(table.tagTypeId),
+  ],
+);
+
+/**
+ * Which tags sit on which piece. The primary key `(item_id, tag_id)` is what
+ * makes `addItemTag` idempotent and what makes a merge of two tags that both
+ * sit on one piece an `on conflict do nothing` rather than a crash.
+ *
+ * `source` records whether the user set the tag or autofill did (FR-5.14), so
+ * the UI can show which is which. It carries a CHECK constraint as well as
+ * the TypeScript enum, because Drizzle's `text(..., { enum })` emits no SQL
+ * at all — measured on this project's own `photos.status`, which accepts
+ * `'banana'` and then reads as a legitimate state. One column deciding "the
+ * user confirmed this" must not be able to hold a value no branch handles.
+ *
+ * There is no `user_id` here: ownership comes from `items.user_id` and
+ * `tags.user_id`, both of which the use cases check at one boundary before
+ * writing. Denormalising a third copy would create a way for the three to
+ * disagree.
+ */
+export const itemTags = pgTable(
+  "item_tags",
+  {
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    tagId: uuid("tag_id")
+      .notNull()
+      .references(() => tags.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["user", "auto"] })
+      .notNull()
+      .default("user"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.itemId, table.tagId] }),
+    // The primary key leads with `item_id`, so the `tag_id` foreign key has
+    // no index of its own. Tag delete and merge (FR-5.12) both re-point or
+    // remove every row for one tag, and so does the filter builder's
+    // "pieces carrying this tag".
+    index("item_tags_tag_id_idx").on(table.tagId),
+    check("item_tags_source_check", sql`${table.source} in ('user', 'auto')`),
+  ],
+);
