@@ -26,6 +26,13 @@ const envSchema = z.object({
   // NFR-7.3: per-account caps are configurable without a code change.
   MAX_ITEMS_PER_ACCOUNT: z.coerce.number().int().positive(),
   MAX_STORAGE_BYTES_PER_ACCOUNT: z.coerce.number().int().positive(),
+  // The vocabulary half of NFR-7.3, sized by NFR-6.1 ("50 tag types and
+  // 1,000 tags per account"). These two bound a cost the storage caps do
+  // not: NFR-2.2 requires filtering to stay flat "as the user's vocabulary
+  // grows", which is a promise about the top of that range, not about any
+  // number a form will accept.
+  MAX_TAG_TYPES_PER_ACCOUNT: z.coerce.number().int().positive(),
+  MAX_TAGS_PER_ACCOUNT: z.coerce.number().int().positive(),
   CAP_EXEMPT_EMAILS: commaSeparatedList,
 });
 
