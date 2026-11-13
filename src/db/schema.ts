@@ -124,6 +124,16 @@ export const emailTokens = pgTable(
  * primary photo and every photo points at its item. Inserting the item with
  * a null primary photo, then the photo, then updating the item is what makes
  * that cycle satisfiable without deferred constraints.
+ *
+ * `archivedAt` is FR-8.2: a piece the user no longer wears but does not want
+ * to lose. Non-null means archived, and the archive screen shows the date,
+ * which is why it is a timestamp rather than a boolean. **It changes what
+ * "the wardrobe" means**: every list of a user's pieces — `listItems`, the
+ * `total` beside it, plan 2 Task 6's `queryItems`, and the per-account item
+ * cap once it exists (HARDENING H1) — is the pieces whose `archived_at is
+ * null`. That predicate lives in exactly one place, `NOT_ARCHIVED` in
+ * `src/features/items/list.ts`, because a query that forgets it makes
+ * archiving look like it did nothing.
  */
 export const items = pgTable("items", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -141,6 +151,7 @@ export const items = pgTable("items", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
 });
 
 /**

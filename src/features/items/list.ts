@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { db } from "../../db";
 import { items, photos } from "../../db/schema";
@@ -33,6 +33,32 @@ export type ItemSummary = {
   createdAt: string;
   processing: boolean;
 };
+
+/**
+ * **"In the wardrobe", and its complement** (FR-8.2).
+ *
+ * An archived piece is still the user's — the row, its photographs and its
+ * tags all survive (NFR-7.3) — but it is not in the wardrobe: it must leave
+ * normal browsing, filter results, and the count beside them. These two
+ * predicates are the whole of that distinction, declared next to each other
+ * and in one place, because:
+ *
+ * - **the page and the `total` are separate statements**, so an exclusion
+ *   added to one and not the other shows 11 tiles under the word 12 — which
+ *   reads as a bug in archiving rather than a bug in the count;
+ * - plan 2 Task 6's `queryItems`, plan 2 Task 13's search and the per-account
+ *   item cap when it is filled in (HARDENING H1) each need the same
+ *   condition, and a second spelling of it is how one of them keeps counting
+ *   archived pieces.
+ *
+ * Drizzle's `isNull`/`isNotNull` build immutable SQL fragments, so sharing
+ * one object across queries is safe — as `CURSOR_TIMESTAMP` below already
+ * does.
+ */
+export const NOT_ARCHIVED = isNull(items.archivedAt);
+
+/** The complement of `NOT_ARCHIVED` — what the archive screen lists. */
+export const ARCHIVED = isNotNull(items.archivedAt);
 
 /** The page size `GET /api/items` uses when the caller does not say. */
 export const DEFAULT_PAGE_SIZE = 40;
@@ -130,6 +156,54 @@ export function placeholderName(createdAt: Date): string {
 }
 
 /**
+ * The columns an `ItemSummary` is built from, and the function that builds
+ * it — shared so that the grid (`listItems`) and the archive screen
+ * (`listArchived`, `./lifecycle.ts`) cannot disagree about what a piece looks
+ * like. The two screens draw the same tile; two copies of this projection is
+ * how one of them ends up with a thumbnail URL of the wrong shape, or with
+ * a piece that renders as still-processing on one screen and finished on the
+ * other.
+ *
+ * `status` comes from the left-joined `photos` row, so it is null for a piece
+ * whose primary photograph is gone — which is also why `thumbnailUrl` is
+ * nullable. Every caller must carry that join, scoped by `userId`.
+ */
+export const ITEM_SUMMARY_COLUMNS = {
+  id: items.id,
+  name: items.name,
+  createdAt: items.createdAt,
+  primaryPhotoId: items.primaryPhotoId,
+  status: photos.status,
+} as const;
+
+export type ItemSummaryRow = {
+  id: string;
+  name: string | null;
+  createdAt: Date;
+  primaryPhotoId: string | null;
+  status: "pending" | "ready" | "failed" | null;
+};
+
+export function toItemSummary(row: ItemSummaryRow): ItemSummary {
+  return {
+    id: row.id,
+    displayName:
+      row.name !== null && row.name.trim().length > 0
+        ? row.name
+        : placeholderName(row.createdAt),
+    thumbnailUrl:
+      row.primaryPhotoId === null
+        ? null
+        : `/api/photos/${row.primaryPhotoId}/thumb`,
+    createdAt: row.createdAt.toISOString(),
+    // FR-4.8. `pending` is the only in-flight state: `failed` is finished,
+    // and showing it as processing would promise a thumbnail that is never
+    // coming.
+    processing: row.status === "pending",
+  };
+}
+
+/**
  * One page of the user's wardrobe, newest first (FR-7.1).
  *
  * **Pagination is by cursor on `(createdAt, id)`, never by offset.** An
@@ -151,6 +225,10 @@ export function placeholderName(createdAt: Date): string {
  * `total` is the user's whole item count — independent of `limit`, and not
  * "how many are left" — because FR-7.7's empty state and the grid's count
  * are both about the wardrobe, not about the page.
+ *
+ * **Archived pieces are in neither** (FR-8.2): both statements carry
+ * `NOT_ARCHIVED`, through the one `owned` expression below. See the archive
+ * screen's `listArchived` in `./lifecycle.ts` for the complement.
  */
 export async function listItems(input: ListItemsInput): Promise<ItemsPage> {
   // `limit` arrives from a query string. `limit 0` would silently return an
@@ -163,16 +241,16 @@ export async function listItems(input: ListItemsInput): Promise<ItemsPage> {
   const cursor =
     input.cursor === undefined ? null : decodeCursor(input.cursor);
 
-  const owned = eq(items.userId, input.userId);
+  // One expression for "this user's wardrobe", used by the page query and by
+  // the `total` below. `NOT_ARCHIVED` is in both because it is in this one
+  // value: FR-8.2's archived piece has to leave the count as well as the
+  // page, and the two are separate statements.
+  const owned = and(eq(items.userId, input.userId), NOT_ARCHIVED);
 
   const rows = await db
     .select({
-      id: items.id,
-      name: items.name,
-      createdAt: items.createdAt,
+      ...ITEM_SUMMARY_COLUMNS,
       cursorAt: CURSOR_TIMESTAMP,
-      primaryPhotoId: items.primaryPhotoId,
-      status: photos.status,
     })
     .from(items)
     .leftJoin(
@@ -213,22 +291,7 @@ export async function listItems(input: ListItemsInput): Promise<ItemsPage> {
       : null;
 
   return {
-    items: page.map((row) => ({
-      id: row.id,
-      displayName:
-        row.name !== null && row.name.trim().length > 0
-          ? row.name
-          : placeholderName(row.createdAt),
-      thumbnailUrl:
-        row.primaryPhotoId === null
-          ? null
-          : `/api/photos/${row.primaryPhotoId}/thumb`,
-      createdAt: row.createdAt.toISOString(),
-      // FR-4.8. `pending` is the only in-flight state: `failed` is finished,
-      // and showing it as processing would promise a thumbnail that is never
-      // coming.
-      processing: row.status === "pending",
-    })),
+    items: page.map(toItemSummary),
     nextCursor,
     total: Number(counted.total),
   };
