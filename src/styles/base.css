@@ -29,6 +29,23 @@
   --gutter-grid: 7px;
   --space-band: 17px;
 
+  /*
+   * The bottom bar's content height, and the inset the iOS home indicator
+   * occupies underneath it.
+   *
+   * They are two tokens rather than one `calc` because the sum is not
+   * measurable: `calc(var(--bar-height) + env(safe-area-inset-bottom))`
+   * computes to `0px` under jsdom (measured, jsdom 31 / cssstyle — it accepts
+   * the declaration and then cannot evaluate it), so a suite can only check
+   * the arithmetic if each half is substitutable on its own. Keeping them
+   * separate also puts the inset in exactly one place: the bar pads its own
+   * bottom by it, `body` pads the document by it, and the `(app)` shell then
+   * reserves only `--bar-height`, which together comes to the bar's full
+   * height and not a pixel more.
+   */
+  --bar-height: 56px;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
   /* The one shadow in the system: pieces lifted off an outfit composition. */
   --lift: 0 2px 6px rgb(0 0 0 / 0.22);
 
@@ -63,7 +80,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   /* Mobile-first: a phone in hand, with the home indicator accounted for. */
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-bottom: var(--safe-bottom);
 }
 
 /*

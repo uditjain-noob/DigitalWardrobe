@@ -1,0 +1,90 @@
+/*
+ * The bottom bar and the shell that makes room for it — UI design doc §2.4's
+ * "Bottom tabs". Every colour here is a theme token, so the bar is right in
+ * all four palettes by construction rather than by inspection; a test asserts
+ * this file contains no colour literal at all.
+ */
+
+/*
+ * The clearance under every `(app)` screen.
+ *
+ * `--bar-height` only, not the sum with the home-indicator inset: `body`
+ * already pads the document by `--safe-bottom` (see `base.css`), and this
+ * shell sits inside it, so the two paddings stack to exactly the bar's full
+ * height. Writing the sum here would double-count the inset on an iPhone and
+ * leave a visible gap of dead space above the bar.
+ */
+.shell {
+  padding-bottom: var(--bar-height);
+}
+
+.bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /*
+   * Above the content it covers, and nothing in this app stacks higher. One
+   * number in one place rather than a ladder of them.
+   */
+  z-index: 10;
+  min-height: var(--bar-height);
+  /* The bar's labels sit above the home indicator, not under it. */
+  padding-bottom: var(--safe-bottom);
+  /* Its own ground: the grid scrolls underneath, and must not read through. */
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+
+.tabs {
+  display: flex;
+  align-items: stretch;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.slot {
+  display: flex;
+  flex: 1;
+  /* Without this a long label stretches its share of the bar. */
+  min-width: 0;
+}
+
+/*
+ * One third of the bar each, 44px tall at minimum (NFR-8.2). `HitArea`
+ * supplies the guarantee itself — the overlay inside — so this is the drawn
+ * size, and the two agree here rather than one compensating for the other.
+ *
+ * The 2px top rule is on every tab, in the bar's own ground, so that becoming
+ * the current tab changes a colour and moves nothing. Colour alone would not
+ * be enough to mark it — a reader who cannot tell accent from muted would
+ * have nothing — and `aria-current` covers what a screen reader needs
+ * (NFR-8.4).
+ */
+.tab {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 4px;
+  border-top: 2px solid var(--surface);
+  color: var(--dim);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-align: center;
+}
+
+.tab:hover {
+  text-decoration: none;
+}
+
+.current {
+  border-top-color: var(--accent);
+  color: var(--accent);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

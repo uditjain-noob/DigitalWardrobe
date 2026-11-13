@@ -6,6 +6,7 @@
  * `searchParams` prop Next passes to the page.
  */
 
+import Link from "next/link";
 import type { CSSProperties } from "react";
 
 // Plain-language mapping of `confirmPasswordReset`'s error codes
@@ -88,37 +89,54 @@ export function ConfirmResetForm({
     : null;
 
   return (
-    <form
-      method="post"
-      action="/api/auth/reset/confirm"
-      style={{ display: "flex", flexDirection: "column", gap: "1rem" }}
-    >
-      {message && (
-        <p role="alert" style={{ color: "#b00020" }}>
-          {message}
+    <>
+      <form
+        method="post"
+        action="/api/auth/reset/confirm"
+        style={{ display: "flex", flexDirection: "column", gap: "1rem" }}
+      >
+        {message && (
+          <p role="alert" style={{ color: "#b00020" }}>
+            {message}
+          </p>
+        )}
+
+        <input type="hidden" name="token" value={token} />
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "0.375rem" }}>
+          <span>New password</span>
+          <input
+            type="password"
+            name="newPassword"
+            required
+            minLength={12}
+            autoComplete="new-password"
+            style={inputStyle}
+          />
+        </label>
+        <p style={{ fontSize: "0.8125rem", color: "#4b4b4b" }}>
+          At least 12 characters.
+        </p>
+
+        <button type="submit" style={buttonStyle}>
+          Reset password
+        </button>
+      </form>
+
+      {/*
+        `ERROR_MESSAGES.invalid` says "Request a new one below", and below it
+        was nothing: the page's token branch renders this form alone, so a
+        dead or already-used link was a dead end with no way out but the
+        browser's back button. The link carries no token — that would hand the
+        raw token to a referrer header.
+      */}
+      {errorCode === "invalid" && (
+        <p style={{ marginTop: "1.5rem", fontSize: "0.875rem" }}>
+          <Link href="/reset" style={{ textDecoration: "underline" }}>
+            Request a new reset link
+          </Link>
         </p>
       )}
-
-      <input type="hidden" name="token" value={token} />
-
-      <label style={{ display: "flex", flexDirection: "column", gap: "0.375rem" }}>
-        <span>New password</span>
-        <input
-          type="password"
-          name="newPassword"
-          required
-          minLength={12}
-          autoComplete="new-password"
-          style={inputStyle}
-        />
-      </label>
-      <p style={{ fontSize: "0.8125rem", color: "#4b4b4b" }}>
-        At least 12 characters.
-      </p>
-
-      <button type="submit" style={buttonStyle}>
-        Reset password
-      </button>
-    </form>
+    </>
   );
 }

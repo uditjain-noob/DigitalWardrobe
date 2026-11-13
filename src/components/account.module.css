@@ -1,0 +1,78 @@
+/*
+ * The account screen — the "You" tab. Every value is a token from `base.css`
+ * or the generated `tokens.css`; nothing here invents a colour, a radius or a
+ * gutter, so it is right in all four palettes.
+ */
+
+.screen {
+  padding: var(--gutter-page);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-band);
+}
+
+.band {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.label {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  text-transform: none;
+}
+
+.email {
+  font-size: var(--text-base);
+  font-weight: 600;
+  /* An address is long and has no spaces to break at. */
+  overflow-wrap: anywhere;
+}
+
+.quiet {
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+.notice {
+  font-size: var(--text-sm);
+  color: var(--ink);
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+/*
+ * NFR-8.2: drawn at the tap target's size, so no `HitArea` overlay is needed
+ * — the same note as `wardrobe.module.css`.
+ */
+.button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: transparent;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  /* Suppresses the 300ms double-tap-to-zoom delay on touch. */
+  touch-action: manipulation;
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.link {
+  font-size: var(--text-sm);
+  color: var(--accent);
+  text-decoration: underline;
+}

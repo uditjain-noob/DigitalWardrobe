@@ -122,6 +122,19 @@ export function SignupForm({
         </Link>
         .
       </p>
+      {/*
+        The way out of this screen. `email_taken` tells the reader to "try
+        signing in instead" and there was no link to sign in on the screen
+        that says it — and an auth screen carries no bottom bar, so a link
+        here is the only way off it that is not the browser's back button.
+      */}
+      <p style={{ marginTop: "0.5rem", fontSize: "0.875rem" }}>
+        Already have an account?{" "}
+        <Link href="/signin" style={{ textDecoration: "underline" }}>
+          Sign in
+        </Link>
+        .
+      </p>
     </main>
   );
 }
