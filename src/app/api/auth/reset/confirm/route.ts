@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { confirmPasswordReset } from "../../../../../features/accounts/password-reset";
+import { seeOther } from "../../../../../lib/http/redirect";
 
 /**
  * On success, sends the person to sign in with their new password rather
@@ -25,7 +26,5 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
-  return NextResponse.redirect(new URL("/signin?status=reset", request.url), {
-    status: 303,
-  });
+  return seeOther("/signin?status=reset");
 }

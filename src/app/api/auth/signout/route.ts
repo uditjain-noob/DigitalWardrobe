@@ -1,9 +1,10 @@
 import { cookies } from "next/headers";
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
 
 import { env } from "../../../../env";
 import { clearSessionCookie } from "../../../../lib/auth/cookies";
 import { revokeSession } from "../../../../lib/auth/session";
+import { seeOther } from "../../../../lib/http/redirect";
 
 /**
  * Sign-out must do two things together, not either alone: revoke the
@@ -21,7 +22,7 @@ import { revokeSession } from "../../../../lib/auth/session";
  * site. A cross-site POST does not carry the cookie, so only this site's
  * own sign-out form can trigger it.
  */
-export async function POST(request: NextRequest): Promise<NextResponse> {
+export async function POST(): Promise<NextResponse> {
   const store = await cookies();
   const token = store.get(env.SESSION_COOKIE_NAME)?.value;
 
@@ -30,7 +31,5 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
   await clearSessionCookie();
 
-  return NextResponse.redirect(new URL("/signin", request.url), {
-    status: 303,
-  });
+  return seeOther("/signin");
 }

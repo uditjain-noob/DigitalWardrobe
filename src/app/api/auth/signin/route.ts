@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { signIn } from "../../../../features/accounts/signin";
 import { setSessionCookie } from "../../../../lib/auth/cookies";
 import { clientIp } from "../../../../lib/http/client-ip";
+import { seeOther } from "../../../../lib/http/redirect";
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const form = await request.formData();
@@ -12,13 +13,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const result = await signIn({ email, password, ip: clientIp(request) });
 
   if (!result.ok) {
-    return NextResponse.redirect(
-      new URL(`/signin?error=${result.error}`, request.url),
-      { status: 303 },
-    );
+    return seeOther(`/signin?error=${result.error}`);
   }
 
   await setSessionCookie(result.value.token, result.value.expiresAt);
 
-  return NextResponse.redirect(new URL("/", request.url), { status: 303 });
+  return seeOther("/");
 }

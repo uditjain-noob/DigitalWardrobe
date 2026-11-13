@@ -4,6 +4,7 @@ import { registerAccount } from "../../../../features/accounts/register";
 import { setSessionCookie } from "../../../../lib/auth/cookies";
 import { clientIp } from "../../../../lib/http/client-ip";
 import { createSession } from "../../../../lib/auth/session";
+import { seeOther } from "../../../../lib/http/redirect";
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const form = await request.formData();
@@ -17,10 +18,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   });
 
   if (!result.ok) {
-    return NextResponse.redirect(
-      new URL(`/signup?error=${result.error}`, request.url),
-      { status: 303 },
-    );
+    return seeOther(`/signup?error=${result.error}`);
   }
 
   // Signed in but unverified: the session exists so the user lands inside
@@ -35,7 +33,5 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   // detail about why, only that a follow-up may be needed.
   const destination = result.value.emailDelivered ? "/" : "/signup?mail=pending";
 
-  return NextResponse.redirect(new URL(destination, request.url), {
-    status: 303,
-  });
+  return seeOther(destination);
 }

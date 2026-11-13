@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { consumeVerificationToken } from "../../../../features/accounts/verification";
+import { seeOther } from "../../../../lib/http/redirect";
 
 /**
  * This is the URL the verification email links to. It performs the one
@@ -14,7 +15,5 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const result = await consumeVerificationToken(token);
   const status = result.ok ? "verified" : "invalid";
 
-  return NextResponse.redirect(new URL(`/verify?status=${status}`, request.url), {
-    status: 303,
-  });
+  return seeOther(`/verify?status=${status}`);
 }
