@@ -16,7 +16,7 @@ import {
   queryItems,
   relaxCounts,
 } from "../../../src/features/query/sql";
-import { resetTestDb } from "../../helpers/db";
+import { recordSql, resetTestDb } from "../../helpers/db";
 
 /**
  * Task 6 — the one place FR-7.4's rule lives: **any of, within a type; all
@@ -476,47 +476,6 @@ async function drain(
     cursor = page.nextCursor;
   }
   return { keys, pages };
-}
-
-/**
- * Records the SQL of every non-transactional statement `run` issues — the
- * device Tasks 2 to 4 used to count statements, reused here to *read* them.
- * Statements inside a `db.transaction` do not pass through `db.$client.query`
- * and so are invisible to it; nothing in this file runs in one.
- */
-async function recordSql<T>(
-  run: () => Promise<T>,
-): Promise<{ result: T; statements: { text: string; values: unknown[] }[] }> {
-  const client = db.$client as unknown as {
-    query: (...args: never[]) => unknown;
-  };
-  const owned = Object.prototype.hasOwnProperty.call(client, "query");
-  const original = client.query;
-  const statements: { text: string; values: unknown[] }[] = [];
-  client.query = function recorded(this: unknown, ...args: never[]) {
-    const first = args[0] as unknown;
-    if (typeof first === "string") {
-      statements.push({ text: first, values: (args[1] as unknown[]) ?? [] });
-    } else if (
-      typeof first === "object" &&
-      first !== null &&
-      "text" in first &&
-      typeof (first as { text: unknown }).text === "string"
-    ) {
-      const config = first as { text: string; values?: unknown[] };
-      statements.push({ text: config.text, values: config.values ?? [] });
-    }
-    return original.apply(this, args);
-  };
-  try {
-    return { result: await run(), statements };
-  } finally {
-    if (owned) {
-      client.query = original;
-    } else {
-      delete (client as Partial<typeof client>).query;
-    }
-  }
 }
 
 describe("the rule: any of within a type, all of across types", () => {

@@ -1,4 +1,4 @@
-import { isNotNull, isNull } from "drizzle-orm";
+import { isNotNull, isNull, sql } from "drizzle-orm";
 
 import { items, photos } from "../../db/schema";
 
@@ -144,6 +144,34 @@ export type ItemSummaryRow = {
   primaryPhotoId: string | null;
   status: "pending" | "ready" | "failed" | null;
 };
+
+/**
+ * `created_at` as a UTC ISO-8601 string, **for the callers that build their
+ * statement by hand** (`db.execute(sql`…`)` rather than the query builder).
+ *
+ * It exists because of a driver behaviour that is invisible until it is a
+ * `TypeError`: drizzle's node-postgres session installs an *identity* type
+ * parser for `timestamptz`, `timestamp`, `date` and `interval`
+ * (`node_modules/drizzle-orm/node-postgres/session.cjs`) and relies on its own
+ * column mappers to build the `Date`. A builder query therefore hands
+ * `createdAt` over as a `Date`, and a raw `db.execute` hands the *same column*
+ * over as a string — so `toItemSummary` threw `row.createdAt.toISOString is
+ * not a function` in `searchItems` and `listBands`, both of which need one
+ * statement and so cannot use the builder.
+ *
+ * Formatting it in Postgres rather than parsing whatever the driver happened
+ * to print is the same choice `queryItems`' cursor makes, for the same reason:
+ * the default `timestamptz` output depends on the session's `DateStyle` and
+ * `TimeZone`, and `new Date(…)` on `2026-11-01 09:00:00+00` is a
+ * non-standard-format parse. This string is unambiguous, and `new Date(…)` of
+ * it is exact to the millisecond `ItemSummary.createdAt` carries.
+ *
+ * `.US` keeps all six fractional digits, which costs nothing here and is what
+ * makes the expression reusable as `queryItems`' cursor key — where a
+ * millisecond round trip would stop the cursor excluding the row it was taken
+ * from.
+ */
+export const ISO_CREATED_AT = sql<string>`to_char(${items.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 export function toItemSummary(row: ItemSummaryRow): ItemSummary {
   return {

@@ -4,6 +4,7 @@ import { db } from "../../db";
 import { itemTags, items, photos, tagTypes, tags } from "../../db/schema";
 import { isUuid } from "../../shared/uuid";
 import {
+  ISO_CREATED_AT,
   ITEM_SUMMARY_COLUMNS,
   type ItemsPage,
   MAX_PAGE_SIZE,
@@ -53,8 +54,13 @@ import {
  * against this Postgres, `('…10:00:00.123456+00', id) < ('…10:00:00.123+00',
  * id)` is false, so that row comes back on the next page. The payload's own
  * `createdAt` may round — it is only displayed — but the cursor may not.
+ *
+ * It is `ISO_CREATED_AT` rather than a second spelling of it because Task 7's
+ * `searchItems` and `listBands` need the identical expression for a different
+ * reason (a raw `db.execute` never reaches drizzle's `Date` mapper), and two
+ * copies of a format string is how one of them loses its microseconds.
  */
-const CURSOR_TIMESTAMP = sql<string>`to_char(${items.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const CURSOR_TIMESTAMP = ISO_CREATED_AT;
 
 /** The shape `CURSOR_TIMESTAMP` emits, checked before it reaches Postgres. */
 const CURSOR_TIMESTAMP_SHAPE =
