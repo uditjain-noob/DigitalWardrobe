@@ -21,7 +21,7 @@ import {
   previewDeleteItem,
   restoreItem,
 } from "../../../src/features/items/lifecycle";
-import { listItems } from "../../../src/features/items/list";
+import { queryItems } from "../../../src/features/query/sql";
 import { addPhotoToItem } from "../../../src/features/items/photos";
 import { getObjectStore, photoKey } from "../../../src/lib/storage";
 import { resetTestDb } from "../../helpers/db";
@@ -86,7 +86,12 @@ describe("archive, restore and delete", () => {
   async function wardrobe(
     userId: string,
   ): Promise<{ ids: string[]; total: number }> {
-    const page = await listItems({ userId, limit: 100 });
+    const page = await queryItems({
+      userId,
+      filters: [],
+      sort: "newest",
+      limit: 100,
+    });
     return { ids: page.items.map((item) => item.id), total: page.total };
   }
 
@@ -147,7 +152,7 @@ describe("archive, restore and delete", () => {
      *
      * What *is* assertable is the two halves the cap will rest on: the row
      * survives archiving intact (NFR-7.3 — "existing content is never
-     * deleted or degraded"), and the count the cap will read is `listItems`'
+     * deleted or degraded"), and the count the cap will read is `queryItems`'
      * `total`, which excludes it. Both are asserted here; the seam in
      * `restoreItem` is where the number itself goes.
      */
@@ -509,7 +514,7 @@ describe("archive, restore and delete", () => {
 
   describe("the wardrobe's own definition of archived", () => {
     /**
-     * `listItems` excludes archived pieces because of its own query, not
+     * `queryItems` excludes archived pieces because of its own query, not
      * because `archiveItem` did something else to the row. Stamping
      * `archived_at` directly is what tells those two apart.
      */

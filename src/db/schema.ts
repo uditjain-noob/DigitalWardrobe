@@ -135,24 +135,52 @@ export const emailTokens = pgTable(
  * `src/features/items/list.ts`, because a query that forgets it makes
  * archiving look like it did nothing.
  */
-export const items = pgTable("items", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  userId: uuid("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  name: text("name"),
-  // The thunk's return type has to be annotated: `photos` is declared below
-  // this table, so TypeScript cannot infer the column type here without
-  // circularity.
-  primaryPhotoId: uuid("primary_photo_id").references(
-    (): AnyPgColumn => photos.id,
-    { onDelete: "set null" },
-  ),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-  archivedAt: timestamp("archived_at", { withTimezone: true }),
-});
+export const items = pgTable(
+  "items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name"),
+    // The thunk's return type has to be annotated: `photos` is declared below
+    // this table, so TypeScript cannot infer the column type here without
+    // circularity.
+    primaryPhotoId: uuid("primary_photo_id").references(
+      (): AnyPgColumn => photos.id,
+      { onDelete: "set null" },
+    ),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (table) => [
+    /**
+     * The wardrobe, in its default order (NFR-2.2, plan 2 Task 6).
+     *
+     * **Partial**, because every list of the wardrobe carries
+     * `archived_at is null` (`NOT_ARCHIVED`): the predicate is then absorbed
+     * by the index rather than re-checked per row, and the archived pieces
+     * are not in it at all. `includeArchived` and the archive screen get no
+     * index from this one — HARDENING H5 has the complement.
+     *
+     * **Ascending, and that is measured rather than assumed.** Both of
+     * `queryItems`' date sorts reverse *together* (`created_at desc, id
+     * desc` for newest, `asc, asc` for oldest), so one ascending index
+     * serves both: at NFR-6.1's ceiling the newest page plans as
+     * `Index Scan Backward using items_user_id_created_at_id_active_idx`
+     * with **no Sort node** and no `Filter: archived_at IS NULL`, 0.08 ms
+     * against 0.96 ms for the `Seq Scan` + top-N heapsort it replaces.
+     * (H5's note that the trailing `id` must descend is about a *mixed*
+     * ordering — `created_at desc, id asc` — which no single index can serve
+     * in either direction. These two are not mixed.)
+     */
+    index("items_user_id_created_at_id_active_idx")
+      .on(table.userId, table.createdAt, table.id)
+      .where(sql`${table.archivedAt} is null`),
+  ],
+);
 
 /**
  * A captured photo of an item, in up to three renditions in object storage
@@ -359,11 +387,21 @@ export const itemTags = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.itemId, table.tagId] }),
-    // The primary key leads with `item_id`, so the `tag_id` foreign key has
-    // no index of its own. Tag delete and merge (FR-5.12) both re-point or
-    // remove every row for one tag, and so does the filter builder's
-    // "pieces carrying this tag".
-    index("item_tags_tag_id_idx").on(table.tagId),
+    /**
+     * The primary key leads with `item_id`, so the `tag_id` foreign key has
+     * no index of its own. Tag delete and merge (FR-5.12) both re-point or
+     * remove every row for one tag, and so does every `exists` probe in
+     * `tagFilterCondition` — "which pieces carry this tag".
+     *
+     * `item_id` is the second column rather than nothing (it was
+     * `item_tags_tag_id_idx` until plan 2 Task 6) because that probe asks
+     * for exactly this pair and for no other column: the index then answers
+     * it without touching the heap. Measured at NFR-6.1's ceiling: every
+     * filter plan that used `item_tags_tag_id_idx` uses this one, since
+     * `tag_id` is still its leading column, so nothing that worked before
+     * lost an index.
+     */
+    index("item_tags_tag_id_item_id_idx").on(table.tagId, table.itemId),
     check("item_tags_source_check", sql`${table.source} in ('user', 'auto')`),
   ],
 );

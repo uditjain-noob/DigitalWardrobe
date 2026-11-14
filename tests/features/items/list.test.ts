@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "../../../src/db";
 import { items, photos, users } from "../../../src/db/schema";
-import { listItems, MAX_PAGE_SIZE } from "../../../src/features/items/list";
+import { MAX_PAGE_SIZE } from "../../../src/features/items/list";
+import { queryItems } from "../../../src/features/query/sql";
 import { resolvePhotoUrl } from "../../../src/features/photos/resolve";
 import { resetTestDb } from "../../helpers/db";
 
@@ -85,7 +86,7 @@ async function drain(
   // Bounded so a cursor that never advances fails as a test rather than
   // hanging the suite.
   for (; pages < 50; pages++) {
-    const page = await listItems({ userId, limit, cursor });
+    const page = await wardrobe({ userId, limit, cursor });
     ids.push(...page.items.map((item) => item.id));
     if (page.nextCursor === null) {
       pages++;
@@ -96,7 +97,20 @@ async function drain(
   return { ids, pages };
 }
 
-describe("listItems", () => {
+/**
+ * The wardrobe grid — `queryItems` with nothing applied.
+ *
+ * These are plan 1 Task 13's twelve `listItems` tests, unchanged except for
+ * this one call. `listItems` was replaced at plan 2 Task 6 rather than left
+ * beside `queryItems`, so these assertions now hold the filter engine to
+ * exactly the behaviour the grid already had: the ordering, the cursor's two
+ * hazards, the total, the summary projection, the scoping and the clamp.
+ */
+function wardrobe(input: { userId: string; limit: number; cursor?: string }) {
+  return queryItems({ ...input, filters: [], sort: "newest" });
+}
+
+describe("the wardrobe grid", () => {
   beforeEach(async () => {
     await resetTestDb();
   });
@@ -114,7 +128,7 @@ describe("listItems", () => {
       createdAt: "2026-11-03 09:00:00+00",
     });
 
-    const page = await listItems({ userId, limit: 10 });
+    const page = await wardrobe({ userId, limit: 10 });
 
     expect(page.items.map((item) => item.id)).toEqual([
       newest.itemId,
@@ -138,7 +152,7 @@ describe("listItems", () => {
     }
     const [a, b, c, d, e] = created;
 
-    const first = await listItems({ userId, limit: 2 });
+    const first = await wardrobe({ userId, limit: 2 });
     expect(first.items.map((item) => item.id)).toEqual([e, d]);
     expect(first.nextCursor).not.toBeNull();
 
@@ -150,14 +164,14 @@ describe("listItems", () => {
       createdAt: "2026-11-06 09:00:00+00",
     });
 
-    const second = await listItems({
+    const second = await wardrobe({
       userId,
       limit: 2,
       cursor: first.nextCursor ?? undefined,
     });
     expect(second.items.map((item) => item.id)).toEqual([c, b]);
 
-    const third = await listItems({
+    const third = await wardrobe({
       userId,
       limit: 2,
       cursor: second.nextCursor ?? undefined,
@@ -231,17 +245,17 @@ describe("listItems", () => {
       });
     }
 
-    const small = await listItems({ userId, limit: 5 });
+    const small = await wardrobe({ userId, limit: 5 });
     expect(small.items).toHaveLength(5);
     expect(small.total).toBe(30);
 
-    const large = await listItems({ userId, limit: MAX_PAGE_SIZE });
+    const large = await wardrobe({ userId, limit: MAX_PAGE_SIZE });
     expect(large.items).toHaveLength(30);
     expect(large.total).toBe(30);
 
     // And it is still the count of *this* user's items on a later page, not
     // a count of what is left to read.
-    const later = await listItems({
+    const later = await wardrobe({
       userId,
       limit: 5,
       cursor: small.nextCursor ?? undefined,
@@ -265,7 +279,7 @@ describe("listItems", () => {
       createdAt: "2026-11-03 09:00:00+00",
     });
 
-    const page = await listItems({ userId, limit: 10 });
+    const page = await wardrobe({ userId, limit: 10 });
     const processing = new Map(
       page.items.map((item) => [item.id, item.processing]),
     );
@@ -288,7 +302,7 @@ describe("listItems", () => {
       createdAt: "2026-11-04 09:00:00+00",
     });
 
-    const page = await listItems({ userId, limit: 10 });
+    const page = await wardrobe({ userId, limit: 10 });
     const names = new Map(
       page.items.map((item) => [item.id, item.displayName]),
     );
@@ -309,7 +323,7 @@ describe("listItems", () => {
     const userId = await createUser("urls@example.com");
     const { itemId, photoId } = await createItem(userId, { photo: "ready" });
 
-    const page = await listItems({ userId, limit: 10 });
+    const page = await wardrobe({ userId, limit: 10 });
     const [item] = page.items;
     expect(item.id).toBe(itemId);
     expect(item.thumbnailUrl).toBe(`/api/photos/${photoId}/thumb`);
@@ -334,7 +348,7 @@ describe("listItems", () => {
     const userId = await createUser("nophoto@example.com");
     const { itemId } = await createItem(userId, { photo: "none" });
 
-    const page = await listItems({ userId, limit: 10 });
+    const page = await wardrobe({ userId, limit: 10 });
 
     // A wardrobe is a record of what the user owns; an item with no photo
     // row is still an item they own, so dropping it from the grid would
@@ -355,24 +369,24 @@ describe("listItems", () => {
       await createItem(owner, { createdAt: `2026-11-0${day} 09:00:00+00` });
     }
 
-    const theirs = await listItems({ userId: stranger, limit: 10 });
+    const theirs = await wardrobe({ userId: stranger, limit: 10 });
 
     expect(theirs.items).toHaveLength(0);
     expect(theirs.total).toBe(0);
     // Not merely "empty": a wardrobe full of someone else's items and an
     // account that has never uploaded must be the same answer, so there is
     // nothing to compare.
-    expect(theirs).toEqual(await listItems({ userId: fresh, limit: 10 }));
+    expect(theirs).toEqual(await wardrobe({ userId: fresh, limit: 10 }));
     // And the owner's own call still returns them, so the scoping is the
     // filter and not a broken query.
-    expect((await listItems({ userId: owner, limit: 10 })).total).toBe(3);
+    expect((await wardrobe({ userId: owner, limit: 10 })).total).toBe(3);
   });
 
   // FR-7.7
   it("returns an empty page and total 0 for a new account", async () => {
     const userId = await createUser("empty@example.com");
 
-    const page = await listItems({ userId, limit: 40 });
+    const page = await wardrobe({ userId, limit: 40 });
 
     expect(page).toEqual({ items: [], nextCursor: null, total: 0 });
   });
@@ -388,9 +402,9 @@ describe("listItems", () => {
     // `limit` arrives from a query string. Zero or negative would otherwise
     // reach Postgres as `limit 0` / `limit -1` — an empty page and a thrown
     // error respectively, both on a path a stranger can type.
-    expect((await listItems({ userId, limit: 0 })).items).toHaveLength(1);
-    expect((await listItems({ userId, limit: -5 })).items).toHaveLength(1);
-    expect((await listItems({ userId, limit: 1_000 })).items).toHaveLength(3);
+    expect((await wardrobe({ userId, limit: 0 })).items).toHaveLength(1);
+    expect((await wardrobe({ userId, limit: -5 })).items).toHaveLength(1);
+    expect((await wardrobe({ userId, limit: 1_000 })).items).toHaveLength(3);
   });
 
   it("starts from the beginning when handed a cursor it did not issue", async () => {
@@ -416,7 +430,7 @@ describe("listItems", () => {
       Buffer.from(raw, "utf8").toString("base64url"),
     );
     for (const cursor of ["banana", "", "!!!", "eyJhIjoxfQ", ...malformed]) {
-      const page = await listItems({ userId, limit: 1, cursor });
+      const page = await wardrobe({ userId, limit: 1, cursor });
       expect(page.items.map((item) => item.id)).toEqual([newest.itemId]);
       expect(page.total).toBe(2);
     }

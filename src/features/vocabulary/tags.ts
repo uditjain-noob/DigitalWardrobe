@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db";
 import { itemTags, tagTypes, tags } from "../../db/schema";
 import { checkTagCap } from "../../lib/limits/vocab-caps";
+import { escapeLike } from "../../shared/like";
 import { err, ok, type Result } from "../../shared/result";
 import type { Tag } from "./types";
 
@@ -193,17 +194,6 @@ async function tagsWithItemCounts(
     ...tag,
     itemCount: Number(count),
   }));
-}
-
-/**
- * `%`, `_` and `\` are literal characters in a user's search string, not
- * wildcards (Review Focus 5's rule; this is the first `like` in the project,
- * so it starts here rather than at Task 7). Escaped with a backslash, which
- * every `like` here declares as its escape character explicitly rather than
- * relying on Postgres's default.
- */
-function escapeLike(value: string): string {
-  return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
 }
 
 export type CreateTagInput = {

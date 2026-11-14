@@ -1,7 +1,22 @@
-import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { isNotNull, isNull } from "drizzle-orm";
 
-import { db } from "../../db";
 import { items, photos } from "../../db/schema";
+
+/**
+ * **What a piece looks like in a list, and what "in the wardrobe" means.**
+ *
+ * This file holds no query of its own. Plan 1's `listItems` lived here until
+ * plan 2 Task 6, which replaced it with `queryItems`
+ * (`src/features/query/sql.ts`) — the grid is that function with no filters,
+ * and the route calls it directly. Two list paths, one filtered and one not,
+ * is how the grid and the filtered view come to disagree about what the
+ * wardrobe contains; it is the same drift Task 9 had to fix one level down,
+ * where the page excluded archived pieces and the count beside it did not.
+ *
+ * What stays here is what every list of pieces shares: the summary shape and
+ * its projection (`queryItems` and `listArchived` both draw the same tile),
+ * the archive predicates, the page-size bounds, and the placeholder name.
+ */
 
 /**
  * One item as the wardrobe grid needs it (FR-7.1).
@@ -24,7 +39,7 @@ import { items, photos } from "../../db/schema";
  * something either way, and a `null` says which.
  *
  * `createdAt` is an ISO-8601 string at millisecond precision. The cursor
- * does *not* use it — see `listItems`.
+ * does *not* use it — see `queryItems`.
  */
 export type ItemSummary = {
   id: string;
@@ -46,14 +61,15 @@ export type ItemSummary = {
  * - **the page and the `total` are separate statements**, so an exclusion
  *   added to one and not the other shows 11 tiles under the word 12 — which
  *   reads as a bug in archiving rather than a bug in the count;
- * - plan 2 Task 6's `queryItems`, plan 2 Task 13's search and the per-account
- *   item cap when it is filled in (HARDENING H1) each need the same
- *   condition, and a second spelling of it is how one of them keeps counting
- *   archived pieces.
+ * - plan 2 Task 6's `queryItems` (every filtered read, its `total`, its facet
+ *   counts and its relax counts), `listArchived`'s complement, and the
+ *   per-account item cap when it is filled in (HARDENING H1) each need the
+ *   same condition, and a second spelling of it is how one of them keeps
+ *   counting archived pieces.
  *
  * Drizzle's `isNull`/`isNotNull` build immutable SQL fragments, so sharing
- * one object across queries is safe — as `CURSOR_TIMESTAMP` below already
- * does.
+ * one object across queries — and across the four statements `queryItems`
+ * and its two aggregates issue — is safe.
  */
 export const NOT_ARCHIVED = isNull(items.archivedAt);
 
@@ -66,67 +82,12 @@ export const DEFAULT_PAGE_SIZE = 40;
 /** The largest page any caller can ask for. */
 export const MAX_PAGE_SIZE = 100;
 
-export type ListItemsInput = {
-  userId: string;
-  limit: number;
-  cursor?: string;
-};
-
+/** One page of a list of pieces — what `queryItems` returns. */
 export type ItemsPage = {
   items: ItemSummary[];
   nextCursor: string | null;
   total: number;
 };
-
-/**
- * The cursor's timestamp half, formatted by Postgres rather than by the
- * driver.
- *
- * `to_char` rather than `::text` so the string does not depend on the
- * session's `DateStyle` or `TimeZone`, and `.US` so all six digits survive —
- * `created_at` is microsecond-precision. Reading the column as a JS `Date`
- * instead would silently round it to a millisecond, and a cursor built from
- * the rounded value stops excluding the row it was taken from: measured
- * against this Postgres, `('…10:00:00.123456+00', id) < ('…10:00:00.123+00',
- * id)` is false, so that row comes back on the next page. The payload's own
- * `createdAt` may round — it is only displayed — but the cursor may not.
- */
-const CURSOR_TIMESTAMP = sql<string>`to_char(${items.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-
-/** The shape `CURSOR_TIMESTAMP` emits, checked before it reaches Postgres. */
-const CURSOR_TIMESTAMP_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function encodeCursor(at: string, id: string): string {
-  return Buffer.from(`${at}|${id}`, "utf8").toString("base64url");
-}
-
-/**
- * Decodes a cursor, or returns `null` for anything this function did not
- * issue.
- *
- * Both halves are shape-checked before the query, because both reach
- * Postgres as a typed literal: `'banana'::timestamptz` raises SQLSTATE 22007
- * and a malformed uuid raises 22P02, and either would escape `listItems` as
- * a thrown error and the route as a 500 — on a path that is just a query
- * string anyone can type. An unusable cursor is treated as no cursor, which
- * restarts the list; the only way to hold one is to have typed it, since
- * every cursor the app hands out round-trips.
- */
-function decodeCursor(cursor: string): { at: string; id: string } | null {
-  const decoded = Buffer.from(cursor, "base64url").toString("utf8");
-  const separator = decoded.indexOf("|");
-  if (separator === -1) {
-    return null;
-  }
-  const at = decoded.slice(0, separator);
-  const id = decoded.slice(separator + 1);
-  if (!CURSOR_TIMESTAMP_SHAPE.test(at) || !UUID.test(id)) {
-    return null;
-  }
-  return { at, id };
-}
 
 /**
  * The placeholder name an unnamed item is shown under (FR-2.5).
@@ -157,7 +118,7 @@ export function placeholderName(createdAt: Date): string {
 
 /**
  * The columns an `ItemSummary` is built from, and the function that builds
- * it — shared so that the grid (`listItems`) and the archive screen
+ * it — shared so that the grid (`queryItems`) and the archive screen
  * (`listArchived`, `./lifecycle.ts`) cannot disagree about what a piece looks
  * like. The two screens draw the same tile; two copies of this projection is
  * how one of them ends up with a thumbnail URL of the wrong shape, or with
@@ -200,99 +161,5 @@ export function toItemSummary(row: ItemSummaryRow): ItemSummary {
     // and showing it as processing would promise a thumbnail that is never
     // coming.
     processing: row.status === "pending",
-  };
-}
-
-/**
- * One page of the user's wardrobe, newest first (FR-7.1).
- *
- * **Pagination is by cursor on `(createdAt, id)`, never by offset.** An
- * offset addresses a position in a result set, so an insert between two page
- * reads shifts every later row down one: the item at the boundary comes back
- * twice and, over a full walk, one item is never returned at all. A cursor
- * addresses a *row*, so the window cannot move under it. Both halves are
- * needed — `created_at` alone is not unique, and not by accident:
- * `defaultNow()` is the transaction timestamp, so every row written by one
- * bulk insert carries the identical value, and a tied block without a
- * tiebreak repeats forever.
- *
- * Scoping is one `where` on `items.userId`, with the photo join carrying the
- * same condition rather than trusting `primary_photo_id` to point somewhere
- * the user owns. A stranger's call and a brand-new account's call are then
- * the same code path and return the same value (NFR-4.3), so an empty
- * wardrobe never confirms that somebody else's is not.
- *
- * `total` is the user's whole item count — independent of `limit`, and not
- * "how many are left" — because FR-7.7's empty state and the grid's count
- * are both about the wardrobe, not about the page.
- *
- * **Archived pieces are in neither** (FR-8.2): both statements carry
- * `NOT_ARCHIVED`, through the one `owned` expression below. See the archive
- * screen's `listArchived` in `./lifecycle.ts` for the complement.
- */
-export async function listItems(input: ListItemsInput): Promise<ItemsPage> {
-  // `limit` arrives from a query string. `limit 0` would silently return an
-  // empty wardrobe and `limit -1` raises an error from Postgres, so the
-  // clamp is here, at the boundary, rather than only in the route.
-  const limit = Math.min(
-    Math.max(Math.trunc(input.limit) || 1, 1),
-    MAX_PAGE_SIZE,
-  );
-  const cursor =
-    input.cursor === undefined ? null : decodeCursor(input.cursor);
-
-  // One expression for "this user's wardrobe", used by the page query and by
-  // the `total` below. `NOT_ARCHIVED` is in both because it is in this one
-  // value: FR-8.2's archived piece has to leave the count as well as the
-  // page, and the two are separate statements.
-  const owned = and(eq(items.userId, input.userId), NOT_ARCHIVED);
-
-  const rows = await db
-    .select({
-      ...ITEM_SUMMARY_COLUMNS,
-      cursorAt: CURSOR_TIMESTAMP,
-    })
-    .from(items)
-    .leftJoin(
-      photos,
-      // Scoped by `userId` here too, per CLAUDE.md's one-boundary rule.
-      // `primary_photo_id` is not itself proof of ownership — it is a plain
-      // FK to `photos`, and plan 2 writes it from user input — so the join
-      // states the condition rather than inheriting it.
-      and(eq(photos.id, items.primaryPhotoId), eq(photos.userId, input.userId)),
-    )
-    .where(
-      cursor === null
-        ? owned
-        : and(
-            owned,
-            // A row-value comparison, so Postgres applies the same
-            // lexicographic order the `order by` does. Writing it as
-            // `createdAt < x or (createdAt = x and id < y)` would mean two
-            // places that have to stay in agreement.
-            sql`(${items.createdAt}, ${items.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`,
-          ),
-    )
-    .orderBy(desc(items.createdAt), desc(items.id))
-    // One row past the page, which is how "is there a next page?" is
-    // answered without a second count.
-    .limit(limit + 1);
-
-  const [counted] = await db
-    .select({ total: sql<string>`count(*)` })
-    .from(items)
-    .where(owned);
-
-  const page = rows.slice(0, limit);
-  const last = page.at(-1);
-  const nextCursor =
-    rows.length > limit && last !== undefined
-      ? encodeCursor(last.cursorAt, last.id)
-      : null;
-
-  return {
-    items: page.map(toItemSummary),
-    nextCursor,
-    total: Number(counted.total),
   };
 }
