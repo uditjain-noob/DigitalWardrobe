@@ -8,12 +8,16 @@ A mobile-first web app: a photographic record of everything you own to wear, so 
 answer questions about your own wardrobe when you are not standing in front of it. Personal
 project, one primary user, open signup.
 
-**Status: plan 1 in progress, subagent-driven, aiming at a local milestone.** The app builds
+**Status: milestone 1 reached — the app works. Plan 2 in progress, subagent-driven.** The
+user photographs real clothes on a phone and sees them in the wardrobe. The app builds
 and the suite runs against a real Postgres and Garage. For how far along it is, read the
 ledger named below — not this file, which has already gone stale once.
 
-**Milestone 1 is "runs on the laptop, usable from a phone on the same wifi".** Tasks 12, 13
-(the items list only), 14, 15 and 16. No deploy, no caps, no account deletion. Milestone 2 is
+**Milestone 1 is reached** — "runs on the laptop, usable from a phone on the same wifi".
+Plan 1 Tasks 1–16 are done (17 account deletion and 18 deploy are milestone 2), plus a bottom
+navigation bar and an account screen that were not in any plan: the user found the gap by
+using the app, because `/add` was reachable only from the empty wardrobe and sign-out existed
+as a route nothing called. Milestone 2 is
 the Oracle box. Plan order has changed: **1 → 2 (tags and filtering) → 4 (outfits) → 3 (AI
 autofill last)**, at the user's direction — autofill is the most impressive part and the least
 useful one until there is a wardrobe to autofill.
@@ -47,13 +51,16 @@ built by any plan.
 
 | | |
 |---|---|
-| Executing | plan 1 of 4, `docs/superpowers/plans/2026-11-03-wardrobe-01-foundation-and-capture.md` |
+| Executing | **plan 2 of 4**, `docs/superpowers/plans/2026-11-04-wardrobe-02-vocabulary-and-filtering.md` — Tasks 1, 2, 3, 8, 9 done; next is Task 4 (tagging a piece), then Task 6 (the filter query) |
 | Method | **subagent-driven** (`superpowers:subagent-driven-development`) — the user chose this |
 | Branch | `feat/plan-1-foundation`, branched from `design/wardrobe-phase-1` |
-| Ledger | `.superpowers/sdd/2026-11-03-wardrobe-01-foundation-and-capture/progress.md` |
+| Ledger | `.superpowers/sdd/2026-11-03-wardrobe-01-foundation-and-capture/progress.md` — one continuous ledger, carried into plan 2 rather than restarted |
+| Plan order | **1 → 2 → 4 → 3**, at the user's direction. AI autofill (plan 3) is last: it is the most impressive part and the least useful until there is a wardrobe to autofill. **Consequence the user accepted knowingly:** Swatch Deck's defining device — a chip that is a field of the garment's own colour with the garment cut out of it — needs plan 3's background removal, so the look that chose the direction arrives last |
 | Next | see the ledger's last `Task <N>: complete` line — that is the truth, not this table |
-| Milestone | local only: Tasks 12, 13 (list), 14, 15, 16. Deploy and caps are milestone 2 |
-| Parked | [HARDENING.md](HARDENING.md) — 16 measured items, none blocking local use |
+| Milestone | 1 reached (local). Milestone 2 is the Oracle box: deploy, caps, account deletion |
+| Parked | [HARDENING.md](HARDENING.md) — ~28 measured items, none blocking local use. H14, H15, H21, H22, H24 are closed |
+| Suite | 420 tests, 42 files. `npm test`; `TEST_SUFFIX=_b npm test` for a parallel run |
+| Running it | `npm run dev:all` — the app **and** the photo worker; with only the web process up, every upload sits on "Processing" forever |
 
 **After a compaction, trust the ledger and `git log` over your own recollection.** A task with
 a `Task <N>: complete` line is done — do not re-dispatch it. Re-dispatching completed task

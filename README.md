@@ -14,9 +14,14 @@ Three moments drove the design:
 Plus one thing that follows: combinations that worked are worth keeping, so you can recall
 them instead of re-deriving them.
 
-> **Status: plan 1 in progress.** The design is complete — spec, UI design, infrastructure
-> decision, four implementation plans, a provisioning runbook. Implementation has started:
-> accounts, sessions, mail, rate limiting and object storage are built and reviewed.
+> **Status: it works.** You can sign up, photograph clothes from a phone, and see them in
+> your wardrobe. Plan 1 is complete to its local milestone — accounts, the image pipeline, a
+> background worker, ownership-checked photo serving, four themes, the wardrobe grid, bulk
+> capture, and navigation. Plan 2 (tags and filtering) is under way. 420 tests against a real
+> Postgres and a real object store.
+>
+> Not yet: it runs on a laptop rather than a server, there are no per-account caps, and the
+> background removal that gives the design its name is in plan 3, which is scheduled last.
 
 ---
 
@@ -91,12 +96,39 @@ has the options priced with sources.
 
 ## Building it
 
-Implementation follows the four plans in order, each task test-first with a fresh review
-before the next begins.
+Implementation follows the plans, each task test-first with a fresh review before the next
+begins. The order is **1 → 2 → 4 → 3**: autofill is the most impressive part and the least
+useful until there is a wardrobe to autofill.
 
 ```bash
-npm test     # brings up Postgres and Garage, migrates, runs the suite
+npm run dev:all   # the app and the photo worker; uploads need both
 ```
+
+```bash
+npm test          # brings up Postgres and Garage, migrates, runs the suite
+```
+
+Independent tasks can run in parallel; `TEST_SUFFIX=_b npm test` gives a second run its own
+database and bucket, which it needs — two suites over one database truncate each other's
+rows, and two over one bucket delete each other's objects.
+
+### What this build keeps learning
+
+Most of the expensive defects here were invisible to the test suite, and the pattern is worth
+stating. A green suite says the code does what a test asked; it says nothing about whether
+the app is the thing you wanted.
+
+- **A one-byte upload killed the web process.** A HEIC header edited by hand requested a 2.6 TB
+  allocation, which aborts V8 outright — no `catch` can intercept it.
+- **A cleanup deleted the user's only copy of a photograph**, because it could not tell a
+  rolled-back transaction from a committed one whose acknowledgement was lost.
+- **`npm test` deleted the local wardrobe**, because the suite and the app shared an object
+  store bucket while holding separate databases, so each one's orphan sweep correctly
+  identified the other's photographs as rubbish.
+- **Five defects appeared only on a phone** — every one invisible on `localhost`, which is the
+  one origin every test and every local browse uses.
+- **Eight plan-specified tests could not fail**, or passed by coin toss. They are named in the
+  ledger.
 
 If you are an AI agent working here, read [CLAUDE.md](CLAUDE.md) first — it carries the
 document precedence, the current execution state, and the handful of rules that are expensive
