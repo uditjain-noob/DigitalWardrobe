@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev --turbopack",
     "dev:all": "bash scripts/dev-all.sh",
+    "use-lan-ip": "bash scripts/use-lan-ip.sh",
     "build": "next build --turbopack",
     "start": "next start",
     "lint": "eslint",
