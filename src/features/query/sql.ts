@@ -5,7 +5,7 @@ import { itemTags, items, photos, tagTypes, tags } from "../../db/schema";
 import { isUuid } from "../../shared/uuid";
 import {
   ISO_CREATED_AT,
-  ITEM_SUMMARY_COLUMNS,
+  itemSummaryColumns,
   type ItemsPage,
   MAX_PAGE_SIZE,
   NOT_ARCHIVED,
@@ -73,9 +73,18 @@ const CURSOR_TIMESTAMP_SHAPE =
  * capitalised name before every lowercase one, and `coalesce(…, '')` because
  * a piece with no name still has to have a place in the order — it takes the
  * empty string, so unnamed pieces lead ascending and trail descending.
- * (`displayName`'s date placeholder, and plan 2 Task 5's tag-derived name,
- * are built in TypeScript from data this statement does not have; sorting on
- * them would mean deriving the name twice, in two languages.)
+ *
+ * **It sorts on `items.name`, not on `displayName`** — so a wardrobe of
+ * unnamed pieces sorts by name as one undifferentiated block, in id order,
+ * even though the grid now labels every tagged one of them (FR-2.5). Task 5
+ * put the derivation in this statement's *select list*, so sorting on it is
+ * no longer the "deriving the name twice, in two languages" this comment used
+ * to rule out: it would be `order by coalesce(<the category subquery>, …)`,
+ * one more sort key over two correlated subqueries, and a cursor built from
+ * a value that changes when the user retags a piece. Recorded in HARDENING
+ * rather than done here, because what the name sort should do with a derived
+ * name is a question for the Sorting screen (plan 2 Task 13) and not for this
+ * expression.
  *
  * The cursor compares against this same expression, so the comparison and
  * the `order by` share one collation — two spellings here would page wrongly
@@ -250,7 +259,7 @@ export async function queryItems(query: ItemQuery): Promise<ItemsPage> {
     query.cursor === undefined ? null : decodeCursor(query.cursor, query.sort);
 
   const rows = await db
-    .select({ ...ITEM_SUMMARY_COLUMNS, cursorKey: plan.key })
+    .select({ ...itemSummaryColumns(query.userId), cursorKey: plan.key })
     .from(items)
     .leftJoin(
       photos,

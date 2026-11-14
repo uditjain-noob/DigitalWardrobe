@@ -1,6 +1,7 @@
 import { isNotNull, isNull, sql } from "drizzle-orm";
 
 import { items, photos } from "../../db/schema";
+import { derivedName, derivedNameColumns } from "./derived-name";
 
 /**
  * **What a piece looks like in a list, and what "in the wardrobe" means.**
@@ -47,6 +48,21 @@ export type ItemSummary = {
   thumbnailUrl: string | null;
   createdAt: string;
   processing: boolean;
+  /**
+   * The two tags NFR-8.3's alternative text is built from, and FR-2.5's
+   * `displayName` with them — the kind dimension's value and the first value
+   * of the qualifier dimension (Category and Colour in the shipped
+   * vocabulary; see `src/features/vocabulary/dimensions.ts`). `null` for a
+   * piece carrying nothing in that dimension.
+   *
+   * They are in the payload rather than left to the client to fetch because
+   * the alternative text is drawn by `ItemTile`, next to the name, from the
+   * same two values the name came from: a second read would let the label and
+   * the alt text describe the piece differently, which is the one thing
+   * NFR-8.3's formula exists to prevent.
+   */
+  category: string | null;
+  colour: string | null;
 };
 
 /**
@@ -93,11 +109,12 @@ export type ItemsPage = {
  * The placeholder name an unnamed item is shown under (FR-2.5).
  *
  * The common case, not the edge case: `createItemFromPhoto` writes no name,
- * so every item is unnamed until the user types one. FR-2.5's real
- * derivation is "Beige overshirt" — Colour plus Category — and neither tag
- * exists until plan 2, which replaces this with `derivedName` and keeps this
- * shape as the last resort for an untagged piece. The prefix is therefore
- * load-bearing across plans.
+ * so every item is unnamed until the user types one. FR-2.5's real derivation
+ * is "Beige overshirt" — Colour plus Category — and neither tag existed until
+ * plan 2 Task 5, which added `derivedName` in front of this and kept this
+ * shape as its **last resort, for a piece carrying no tags at all**. The
+ * prefix is therefore load-bearing across plans: plan 2's own later tasks
+ * assert `/^Piece added/`.
  *
  * Formatted in UTC so the string is the same wherever it is rendered, and
  * so a test can assert it. The cost is that an upload just after midnight in
@@ -128,14 +145,27 @@ export function placeholderName(createdAt: Date): string {
  * `status` comes from the left-joined `photos` row, so it is null for a piece
  * whose primary photograph is gone — which is also why `thumbnailUrl` is
  * nullable. Every caller must carry that join, scoped by `userId`.
+ *
+ * **A function of `userId` since plan 2 Task 5**, because FR-2.5's two tag
+ * columns (`derivedNameColumns`) are scoped on the account rather than on
+ * the outer row — which is what keeps the two dimension lookups to one
+ * evaluation per statement instead of one per piece. The two statements that
+ * build their own SQL by hand (`searchItems`, `listBands`) carry the same two
+ * expressions rather than a second spelling of them; `ItemSummaryRow` makes
+ * that a type error to forget, which is the only thing standing between a
+ * piece called "Beige overshirt" in the grid and the same piece called "Piece
+ * added 3 November 2026" in a search result.
  */
-export const ITEM_SUMMARY_COLUMNS = {
-  id: items.id,
-  name: items.name,
-  createdAt: items.createdAt,
-  primaryPhotoId: items.primaryPhotoId,
-  status: photos.status,
-} as const;
+export function itemSummaryColumns(userId: string) {
+  return {
+    id: items.id,
+    name: items.name,
+    createdAt: items.createdAt,
+    primaryPhotoId: items.primaryPhotoId,
+    status: photos.status,
+    ...derivedNameColumns(userId),
+  } as const;
+}
 
 export type ItemSummaryRow = {
   id: string;
@@ -143,6 +173,8 @@ export type ItemSummaryRow = {
   createdAt: Date;
   primaryPhotoId: string | null;
   status: "pending" | "ready" | "failed" | null;
+  category: string | null;
+  colour: string | null;
 };
 
 /**
@@ -176,10 +208,20 @@ export const ISO_CREATED_AT = sql<string>`to_char(${items.createdAt} at time zon
 export function toItemSummary(row: ItemSummaryRow): ItemSummary {
   return {
     id: row.id,
+    // FR-2.5. The user's own name if they set one; otherwise the piece is
+    // named by its tags, and only a piece carrying neither falls back to the
+    // date. One place decides what a piece is called — `altTextFor` reads
+    // `displayName` rather than deriving its own.
     displayName:
       row.name !== null && row.name.trim().length > 0
         ? row.name
-        : placeholderName(row.createdAt),
+        : derivedName({
+            category: row.category,
+            colours: [row.colour],
+            createdAt: row.createdAt,
+          }),
+    category: row.category,
+    colour: row.colour,
     thumbnailUrl:
       row.primaryPhotoId === null
         ? null

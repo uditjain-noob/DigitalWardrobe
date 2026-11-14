@@ -3,12 +3,14 @@ import { and, sql } from "drizzle-orm";
 import { db } from "../../db";
 import { itemTags, items, photos, tags } from "../../db/schema";
 import { isUuid } from "../../shared/uuid";
+import { derivedNameColumns } from "../items/derived-name";
 import {
   ISO_CREATED_AT,
   type ItemSummary,
   type ItemSummaryRow,
   toItemSummary,
 } from "../items/list";
+import { kindDimension } from "../vocabulary/dimensions";
 import { listTagTypes } from "../vocabulary/tag-types";
 import type { TagType } from "../vocabulary/types";
 import { type FacetQuery, itemConditions } from "./filters";
@@ -85,6 +87,8 @@ type BandRow = {
   created_at: string | null;
   primary_photo_id: string | null;
   status: ItemSummaryRow["status"];
+  category: string | null;
+  colour: string | null;
 };
 
 /**
@@ -114,11 +118,18 @@ type BandRow = {
  * The user-settable band order the design anticipates ("eight bands in a
  * fixed order is a layout call the user is better placed to make") belongs to
  * the Sorting screen; until then the order is the vocabulary's own.
+ *
+ * **The rule itself moved to `src/features/vocabulary/dimensions.ts` at plan
+ * 2 Task 5**, which needed the same answer for FR-2.5's derived name: a piece
+ * in the "shirt" band is called "… shirt", and two spellings of "which
+ * dimension says what kind of thing this is" is how those two come to
+ * disagree. This wrapper is kept for the name, which is what the rest of this
+ * file talks about.
  */
 function bandDimension(
   types: Array<TagType & { tagCount: number }>,
 ): TagType | undefined {
-  return types.find((type) => type.appliesToItems && !type.multiValue);
+  return kindDimension(types);
 }
 
 /**
@@ -148,6 +159,7 @@ export async function listBands(query: FacetQuery): Promise<Bands> {
 
   const userId = query.userId;
   const typeId = dimension.id;
+  const summary = derivedNameColumns(userId);
 
   // Every column reference is rendered off the schema, so a renamed column
   // cannot leave a stale string behind. `tags` appears twice and is therefore
@@ -163,6 +175,11 @@ export async function listBands(query: FacetQuery): Promise<Bands> {
       -- Formatted in Postgres, not by the driver: see 'ISO_CREATED_AT'.
       ${ISO_CREATED_AT} as created_at,
       ${items.primaryPhotoId} as primary_photo_id,
+      -- FR-2.5's two tags, as the grid's own projection builds them
+      -- ('derivedNameColumns'), so a band's preview draws the tile the grid
+      -- draws. Inside the CTE because that is where 'items' is in scope.
+      ${summary.category} as category,
+      ${summary.colour} as colour,
       -- Two window specifications, and they are not interchangeable: a
       -- window carrying an 'order by' has a default frame of "everything up
       -- to this row", so reusing one spec for both would make 'band_count' a
@@ -192,6 +209,8 @@ export async function listBands(query: FacetQuery): Promise<Bands> {
       matched.item_name as item_name,
       matched.created_at as created_at,
       matched.primary_photo_id as primary_photo_id,
+      matched.category as category,
+      matched.colour as colour,
       ${photos.status} as status
     from ${tags}
     -- The preview cap is a **join** condition, not a 'where': in a 'where' it
@@ -226,6 +245,8 @@ export async function listBands(query: FacetQuery): Promise<Bands> {
       createdAt: new Date(row.created_at),
       primaryPhotoId: row.primary_photo_id,
       status: row.status,
+      category: row.category,
+      colour: row.colour,
     });
     const open = bands.at(-1);
     if (open !== undefined && open.tagId === row.tag_id) {

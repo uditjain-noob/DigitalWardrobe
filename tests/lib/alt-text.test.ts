@@ -48,6 +48,39 @@ describe("altTextFor", () => {
     );
   });
 
+  it("does not read a derived name out twice", () => {
+    // Plan 2 Task 5 made the common case the derived one: a piece with no
+    // name of its own is *called* "Beige overshirt", built from the very
+    // tags this function appends. Appending them anyway is "Beige overshirt,
+    // a beige overshirt" — which is what a screen reader would say for most
+    // of the wardrobe, and which says nothing the first two words did not.
+    //
+    // Suppressed only on an exact match of the whole phrase, so the two
+    // cases above — where the tail adds a word the name does not have — are
+    // untouched.
+    expect(
+      altTextFor(
+        { displayName: "Beige overshirt" },
+        { category: "overshirt", colour: "beige" },
+      ),
+    ).toBe("Beige overshirt");
+    expect(
+      altTextFor({ displayName: "Overshirt" }, { category: "overshirt" }),
+    ).toBe("Overshirt");
+    // The colour-only derivation, which takes the other branch.
+    expect(altTextFor({ displayName: "Beige" }, { colour: "beige" })).toBe(
+      "Beige",
+    );
+    // A user-set name that happens to read like the tags is the same case:
+    // there is nothing to add either way.
+    expect(
+      altTextFor(
+        { displayName: "  Beige Overshirt " },
+        { category: "Overshirt", colour: "Beige" },
+      ),
+    ).toBe("Beige Overshirt");
+  });
+
   it("agrees the article with the word that follows it", () => {
     // Alt text is read aloud; "a olive overshirt" is what makes synthetic
     // speech sound like a machine reading a database.

@@ -391,13 +391,27 @@ describe("searchItems — FR-7.8's three sources, and which one matched", () => 
     expect(JSON.stringify(hit)).not.toContain("X-Amz");
   });
 
-  it("gives an unnamed piece its placeholder name", async () => {
+  it("names an unnamed piece by its tags, and by its date only without them", async () => {
+    // FR-2.5, completed at plan 2 Task 5: a hit is drawn as the same tile as
+    // the grid, which means the same derived name. `Fabric` is this
+    // fixture's leading several-value dimension, so it is the qualifier the
+    // derivation reads (`src/features/vocabulary/dimensions.ts`) — there is
+    // no one-value dimension here at all, so there is no kind to go with it.
     await db
       .update(items)
       .set({ name: null })
       .where(eq(items.id, w.piece.plainTshirt));
-    const hit = await hitFor(w, "linen", "plainTshirt");
-    expect(hit.displayName).toMatch(/^Piece added /);
+    const tagged = await hitFor(w, "linen", "plainTshirt");
+    expect(tagged.displayName).toBe("Linen");
+
+    // The date is the last resort, and still reachable: `cottonKurta`
+    // carries one `Feel` tag and nothing in either naming dimension.
+    await db
+      .update(items)
+      .set({ name: null })
+      .where(eq(items.id, w.piece.cottonKurta));
+    const bare = await hitFor(w, "linen", "cottonKurta");
+    expect(bare.displayName).toMatch(/^Piece added /);
   });
 
   // Review Focus 5 — each case asserts the literal match *and* the decoy a
@@ -478,14 +492,21 @@ describe("searchItems — FR-7.8's three sources, and which one matched", () => 
  * tag descriptions, so at NFR-6.1's ceiling (1,000 pieces, 1,000 tags, 50
  * types) every one of those 1,000 descriptions is a candidate.
  *
+ * The structural half of this moved on at plan 2 Task 5: FR-2.5's derived
+ * name put two bounded `tag_types` lookups in the tile projection, so
+ * "never names `tag_types`" became "names it exactly twice, and evaluates
+ * each once per statement".
+ *
  * `listBands` shares this fixture rather than building a second 1,000-piece
  * wardrobe of its own: both are reads over the same tables, and the fixture
  * costs ~10 s to build.
  *
  * The wall-clock half is a smoke test against a local Postgres. The half that
- * cannot flake is the structural one: neither statement mentions `tag_types`,
- * so the number of *types* defined is not in either plan, and `listBands`
- * issues the same two statements whatever the vocabulary's size.
+ * cannot flake is the structural one: each statement mentions `tag_types`
+ * exactly twice — FR-2.5's two naming-dimension lookups, each evaluated once
+ * per statement — so the number of *types* defined is not in either plan,
+ * and `listBands` issues the same two statements whatever the vocabulary's
+ * size.
  */
 describe("NFR-2.2 — search and bands at NFR-6.1's ceiling", () => {
   const PIECE_COUNT = 1_000;
@@ -607,7 +628,7 @@ describe("NFR-2.2 — search and bands at NFR-6.1's ceiling", () => {
   );
 
   it(
-    "does not read tag_types at all, so the vocabulary's size is not in the plan",
+    "reads the vocabulary a bounded number of times, so its size is not in the plan",
     async () => {
       const before = await medianMs(() =>
         searchItems({ userId, q: "soft and woven" }),
@@ -639,18 +660,29 @@ describe("NFR-2.2 — search and bands at NFR-6.1's ceiling", () => {
       expect(after).toBeLessThan(before * 4 + 25);
       expect(bandsAfter).toBeLessThan(bandsBefore * 4 + 25);
 
-      // The assertions that cannot flake. `searchItems` is one statement and
-      // never names `tag_types`; `listBands` is two whatever the vocabulary
-      // holds — one to find the dimension (`listTagTypes`) and one for the
-      // counts and previews together.
+      // The assertions that cannot flake. `searchItems` is one statement
+      // whatever the vocabulary holds; `listBands` is two — one to find the
+      // dimension (`listTagTypes`) and one for the counts and previews
+      // together.
       const searched = await recordSql(() =>
         searchItems({ userId, q: "soft and woven" }),
       );
       expect(searched.statements).toHaveLength(1);
-      expect(searched.statements[0].text).not.toContain("tag_types");
 
       const banded = await recordSql(() => listBands({ userId, filters: [] }));
       expect(banded.statements).toHaveLength(2);
+
+      // `tag_types` is named in each of them exactly twice, and only there:
+      // FR-2.5's two naming-dimension lookups, added to the tile projection
+      // at plan 2 Task 5. Each is uncorrelated, so Postgres evaluates it
+      // once per statement rather than once per hit —
+      // `tests/features/items/derived-name.test.ts` pins that from
+      // `EXPLAIN (ANALYZE)`'s loop counts, which is the assertion this one
+      // used to stand in for. A third mention would mean the vocabulary had
+      // got into the matching itself.
+      for (const statement of [searched.statements[0], banded.statements[1]]) {
+        expect(statement.text.match(/tag_types/g) ?? []).toHaveLength(2);
+      }
     },
     180_000,
   );

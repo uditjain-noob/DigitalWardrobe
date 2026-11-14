@@ -18,7 +18,13 @@ const PLATE_HEIGHT = 400;
  * ground, with its name under it.
  */
 export function ItemTile({ item }: { item: ItemSummary }) {
-  const alt = altTextFor(item);
+  // NFR-8.3 in full since plan 2 Task 5: the name, then the Category and
+  // Colour tags the payload now carries. They come from the same two values
+  // `displayName` was derived from, so the label and the alternative text
+  // cannot describe the piece differently — and `altTextFor` drops the tail
+  // when it would only repeat the name, which is the ordinary case for a
+  // piece the user has not named.
+  const alt = altTextFor(item, { category: item.category, colour: item.colour });
 
   return (
     <li className={styles.tile} data-testid="tile">

@@ -1289,8 +1289,9 @@ describe("input the engine cannot make sense of", () => {
  * At NFR-6.1's ceiling: 1,000 pieces, 1,000 tags, 50 types. The wall-clock
  * half of this is a smoke test against a local Postgres and is re-measured
  * on the real deployment at Task 14 Step 5. The half that cannot flake is
- * the second one: the statement for a tag filter never reads `tag_types` at
- * all, so the number of types defined is not in the plan.
+ * the second one: the statement for a tag filter reads `tag_types` only for
+ * FR-2.5's two naming-dimension lookups — twice, once each per statement —
+ * so the number of types defined is not in the plan.
  */
 describe("NFR-2.2 — the launch gate, at NFR-6.1's ceiling", () => {
   const PIECE_COUNT = 1_000;
@@ -1325,6 +1326,14 @@ describe("NFR-2.2 — the launch gate, at NFR-6.1's ceiling", () => {
             userId,
             name: `Type ${index}`,
             position: index,
+            // One-value, so this is FR-2.5's *kind* dimension and the page
+            // statement's category lookup has something to find: with every
+            // type several-value the lookup returns null and the probe
+            // beside it does no work, which would make the gate measure
+            // half of what the grid actually runs. Type 1 is then the
+            // qualifier. Nothing else here depends on it — a tag filter is
+            // an `exists` by tag id, which never consults `multi_value`.
+            multiValue: index !== 0,
           })),
         )
         .returning({ id: tagTypes.id })
@@ -1441,17 +1450,31 @@ describe("NFR-2.2 — the launch gate, at NFR-6.1's ceiling", () => {
       // assertion below is the one that actually holds NFR-2.2.
       expect(after).toBeLessThan(before * 4 + 25);
 
-      // The assertion that cannot flake, and the one NFR-2.2 is actually
-      // about: the vocabulary's *size* is not in this query plan, because
-      // the statement does not mention `tag_types` at all. A wall-clock
-      // comparison on a laptop would be a coin toss at these magnitudes.
+      // The assertions that cannot flake, and the ones NFR-2.2 is actually
+      // about. A wall-clock comparison on a laptop would be a coin toss at
+      // these magnitudes.
+      //
+      // Two statements, whatever the vocabulary holds: the page and its
+      // `total`.
       const { statements } = await recordSql(() =>
         queryItems({ userId, filters, sort: "newest", limit: 40 }),
       );
       expect(statements).toHaveLength(2);
-      for (const statement of statements) {
-        expect(statement.text).not.toContain("tag_types");
-      }
+      const [page, counted] = statements;
+
+      // The `total` is pure filter machinery and still names no type at all:
+      // a tag filter is an `exists` against `item_tags` by tag id, so the
+      // number of dimensions defined cannot reach its plan.
+      expect(counted.text).not.toContain("tag_types");
+
+      // The page carries FR-2.5's derived name since plan 2 Task 5, so it
+      // names `tag_types` — exactly twice, for the two naming-dimension
+      // lookups, and for nothing else. Each is uncorrelated and therefore
+      // evaluated once per statement rather than once per piece, which
+      // `tests/features/items/derived-name.test.ts` pins from
+      // `EXPLAIN (ANALYZE)`'s loop counts. A third mention here would mean
+      // the vocabulary had got into the filtering itself.
+      expect(page.text.match(/tag_types/g) ?? []).toHaveLength(2);
     },
     120_000,
   );

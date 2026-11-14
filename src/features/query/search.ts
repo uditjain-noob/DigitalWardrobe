@@ -4,6 +4,7 @@ import { db } from "../../db";
 import { itemTags, items, photos, tags } from "../../db/schema";
 import { escapeLike } from "../../shared/like";
 import { isUuid } from "../../shared/uuid";
+import { derivedNameColumns } from "../items/derived-name";
 import {
   ISO_CREATED_AT,
   type ItemSummary,
@@ -75,6 +76,8 @@ type SearchRow = {
   created_at: string;
   primary_photo_id: string | null;
   status: ItemSummaryRow["status"];
+  category: string | null;
+  colour: string | null;
   priority: number;
   tag_name: string | null;
 };
@@ -139,6 +142,7 @@ export async function searchItems(
     return [];
   }
 
+  const summary = derivedNameColumns(input.userId);
   const pattern = `%${escapeLike(term.toLowerCase())}%`;
   const limit = Math.min(
     Math.max(Math.trunc(input.limit ?? DEFAULT_SEARCH_LIMIT) || 1, 1),
@@ -213,6 +217,11 @@ export async function searchItems(
       ${ISO_CREATED_AT} as created_at,
       ${items.primaryPhotoId} as primary_photo_id,
       ${photos.status} as status,
+      -- FR-2.5's two tags, as the grid's own projection builds them
+      -- ('derivedNameColumns'), so a hit draws the tile the grid draws
+      -- rather than a second, date-named version of it.
+      ${summary.category} as category,
+      ${summary.colour} as colour,
       best.priority as priority,
       best.tag_name as tag_name
     from best
@@ -235,6 +244,8 @@ export async function searchItems(
         createdAt: new Date(row.created_at),
         primaryPhotoId: row.primary_photo_id,
         status: row.status,
+        category: row.category,
+        colour: row.colour,
       }),
       matchedOn:
         field === "name"

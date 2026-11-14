@@ -8,7 +8,7 @@ import { isUuid } from "../../shared/uuid";
 
 import {
   ARCHIVED,
-  ITEM_SUMMARY_COLUMNS,
+  itemSummaryColumns,
   type ItemSummary,
   toItemSummary,
 } from "./list";
@@ -194,7 +194,7 @@ export async function listArchived(input: {
   userId: string;
 }): Promise<ArchivedItem[]> {
   const rows = await db
-    .select({ ...ITEM_SUMMARY_COLUMNS, archivedAt: items.archivedAt })
+    .select({ ...itemSummaryColumns(input.userId), archivedAt: items.archivedAt })
     .from(items)
     .leftJoin(
       photos,

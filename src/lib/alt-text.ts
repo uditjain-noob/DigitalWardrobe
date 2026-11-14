@@ -5,12 +5,20 @@
  * Category and Colour tags" — *"Linen shirt, a beige shirt"*.
  *
  * The first two steps of that order are already settled before this function
- * is called: `listItems` puts the user's name into `displayName` when there
- * is one and the derived name when there is not, so there is one place that
- * decides what a piece is called and this is not a second one (CLAUDE.md).
- * What is left is the tail, and the shape of it is fixed now even though
- * nothing supplies tags until plan 2 — so plan 2 adds data rather than
- * changing a signature.
+ * is called: `toItemSummary` puts the user's name into `displayName` when
+ * there is one and `derivedName`'s when there is not, so there is one place
+ * that decides what a piece is called and this is not a second one
+ * (CLAUDE.md). What is left is the tail — and plan 2 Task 5 supplied the
+ * tags without changing the signature, which is what plan 1 built it
+ * optional for.
+ *
+ * Task 5 added one rule to the formula: **the tail is dropped when it would
+ * only repeat the name**. With FR-2.5 live, most of the wardrobe is *called*
+ * "Beige overshirt", built from these very two tags, and appending them
+ * produces "Beige overshirt, a beige overshirt" — which is what a screen
+ * reader would say for nearly every piece, and which adds nothing to the
+ * first two words. It is suppressed only on an exact match of the whole
+ * phrase, so a tail that carries a word the name does not keeps its place.
  */
 
 import type { ItemSummary } from "../features/items/list";
@@ -56,14 +64,23 @@ export function altTextFor(
   const category = present(tags?.category)?.toLowerCase() ?? null;
   const colour = present(tags?.colour)?.toLowerCase() ?? null;
 
+  // NFR-8.3's order puts the name first, so a tail identical to it is read
+  // twice and says nothing the second time. Compared case-insensitively
+  // against the whole phrase: `category` and `colour` are already lowercased
+  // and trimmed, and `name` is trimmed.
+  const repeatsTheName = (described: string): boolean =>
+    described === name.toLowerCase();
+
   if (category !== null) {
     const described = colour === null ? category : `${colour} ${category}`;
-    return `${name}, ${article(described)} ${described}`;
+    return repeatsTheName(described)
+      ? name
+      : `${name}, ${article(described)} ${described}`;
   }
   if (colour !== null) {
     // No category to attach it to, so the colour is stated rather than
     // used as an adjective: "Linen shirt, a beige" is not a sentence.
-    return `${name}, in ${colour}`;
+    return repeatsTheName(colour) ? name : `${name}, in ${colour}`;
   }
   return name;
 }

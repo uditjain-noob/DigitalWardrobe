@@ -46,6 +46,8 @@ function someItems(count: number, from = 0): ItemSummary[] {
     thumbnailUrl: `/api/photos/photo-${from + index}/thumb`,
     createdAt: new Date(Date.UTC(2026, 10, 3, 12, 0, index)).toISOString(),
     processing: false,
+    category: null,
+    colour: null,
   }));
 }
 
@@ -100,6 +102,28 @@ describe("ItemGrid", () => {
     serve(page(someItems(3)));
     render(<ItemGrid />);
     expect(await screen.findAllByRole("img")).toHaveLength(3);
+  });
+
+  it("gives each photograph the alt text NFR-8.3 specifies", async () => {
+    // The formula itself is `altTextFor`'s spec; what is asserted here is
+    // that the tile *supplies the tags*, which is the half plan 1 could not
+    // wire up and which no assertion on the pure function can catch.
+    const items = someItems(2);
+    items[0] = { ...items[0], category: "shirt", colour: "beige" };
+    // The ordinary case since FR-2.5: the piece is called by its tags, so
+    // the tail would only repeat the name and is dropped.
+    items[1] = {
+      ...items[1],
+      displayName: "Beige overshirt",
+      category: "overshirt",
+      colour: "beige",
+    };
+    serve(page(items));
+    render(<ItemGrid />);
+
+    const photographs = await screen.findAllByRole("img");
+    expect(photographs[0].getAttribute("alt")).toBe("Piece 0, a beige shirt");
+    expect(photographs[1].getAttribute("alt")).toBe("Beige overshirt");
   });
 
   it("shows the item count", async () => {
