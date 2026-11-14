@@ -493,11 +493,18 @@ filter sheet becomes unusable.
 the default page. The second performance test exists to prove the vocabulary's *size* is not
 in the query plan — cost must track matching pieces, not types defined.
 
-> **The `id` half must be `desc` too — this was `id` until Task 13 measured it.** `listItems`
-> orders by `(createdAt desc, id desc)` and pages with a row-value comparison. An index whose
-> trailing column ascends does not match that ordering, so the planner reads the index and then
-> **sorts anyway** — you get the cost of maintaining the index and none of the benefit, which is
-> the failure mode that looks like success in an `EXPLAIN` until you read the `Sort` node.
+> **Superseded — and the correction is mine to own.** I wrote the note above after plan 1's
+> Task 13, reasoning that an index whose trailing column ascends cannot serve a
+> `(createdAt desc, id desc)` ordering. Task 6 then measured it and the reasoning was wrong:
+> a b-tree is readable in both directions **as a whole**, so one ascending
+> `items (user_id, created_at, id)` serves `newest` and `oldest` alike — both orderings
+> reverse together. What Task 6 actually shipped is that index made **partial**
+> (`where archived_at is null`), measured at NFR-6.1's ceiling: the grid goes from a `Seq Scan`
+> plus top-N heapsort at 0.965 ms to an `Index Scan Backward` with no `Sort` node and no
+> archive filter at 0.066 ms.
+>
+> The lesson is the one this project keeps relearning: I asserted a planner behaviour instead
+> of reading an `EXPLAIN`, and it survived in a plan for days because it sounded right.
 
 - [ ] **Step 5: Run tests to verify they pass**
 

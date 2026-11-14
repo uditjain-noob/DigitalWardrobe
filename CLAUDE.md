@@ -146,6 +146,14 @@ service.
   entire mutation sweep, which silently measured nothing. Before dispatching tasks in
   parallel, read their `Files: Modify` lists; if two name the schema, run them in sequence.
 
+- **`npx next build` breaks a running `npm run dev`.** The build wipes
+  `.next/static/development/*` from under `next dev --turbopack`, and the dev server then
+  serves **500s on every route** — including routes the task never touched — until it is
+  restarted. Every task in these plans runs `next build` during verification, so this has
+  happened repeatedly and was misdiagnosed more than once as two dev servers fighting over
+  one `.next`. If you must build while a dev server is up, build to an isolated `distDir`, or
+  restart `npm run dev:all` afterwards and say that you did.
+
 - **Parallel test runs need `TEST_SUFFIX`.** `TEST_SUFFIX=_b npm test` gives a run its own
   database *and* its own bucket. Both halves matter: two runs sharing a bucket but holding
   separate databases delete each other's objects, because each one's orphan sweep correctly
