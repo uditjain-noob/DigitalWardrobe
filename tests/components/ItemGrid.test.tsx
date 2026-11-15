@@ -1,12 +1,23 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ItemGrid } from "../../src/components/ItemGrid";
 import wardrobe from "../../src/components/wardrobe.module.css";
 import type { ItemSummary } from "../../src/features/items/list";
 import { PALETTE_NAMES, THEMES } from "../../src/styles/themes";
+import { resetRouter, setSearch } from "../helpers/next-navigation";
 import { installStylesheets, rgb } from "../helpers/styles";
+
+/**
+ * The grid reads the filter set off the URL since plan 2 Task 10 — a sheet
+ * that writes filters into the URL and a grid that ignores it is a tap that
+ * changes nothing on screen.
+ */
+vi.mock("next/navigation", () => import("../helpers/next-navigation"));
+
+const LINEN = "bbbbbbbb-0000-4000-8000-000000000001";
+const STYLE = "44444444-4444-4444-8444-444444444444";
 
 type ItemsPage = {
   items: ItemSummary[];
@@ -81,6 +92,7 @@ function plateOf(tile: HTMLElement): HTMLElement {
 
 beforeEach(() => {
   requested = [];
+  resetRouter();
   // The real stylesheets, so geometry and colour are read from the cascade.
   uninstallStyles = installStylesheets([
     { path: "src/styles/tokens.css" },
@@ -236,5 +248,133 @@ describe("ItemGrid", () => {
     expect(await screen.findAllByRole("img")).toHaveLength(2);
     expect(screen.queryByText(/could not reach your wardrobe/i)).toBeNull();
     expect(requested).toHaveLength(2);
+  });
+});
+
+/**
+ * Plan 2 Task 10's scope extension. Everything above is the unfiltered grid;
+ * these are the ones that would have let a filter sheet ship over a grid that
+ * ignored it.
+ */
+describe("the grid under a filter set", () => {
+  it("forwards the URL's filters, sort and search to the route", async () => {
+    setSearch(`tag=${LINEN}&untagged=${STYLE}&sort=name_asc&q=linen+shirt`);
+    serve(page(someItems(1), 1));
+    render(<ItemGrid />);
+    await screen.findAllByRole("img");
+
+    expect(requested).toHaveLength(1);
+    const asked = new URL(requested[0], "http://localhost");
+    expect(asked.pathname).toBe("/api/items");
+    expect(asked.searchParams.getAll("tag")).toEqual([LINEN]);
+    expect(asked.searchParams.getAll("untagged")).toEqual([STYLE]);
+    expect(asked.searchParams.get("sort")).toBe("name_asc");
+    expect(asked.searchParams.get("q")).toBe("linen shirt");
+    // The first page carries no cursor, and `limit` is the route's own
+    // default — the grid does not have an opinion about the page size.
+    expect(asked.searchParams.get("cursor")).toBeNull();
+    expect(asked.searchParams.get("limit")).toBeNull();
+  });
+
+  it("restarts the list when the filters change", async () => {
+    // A cursor is only meaningful under the filter set that issued it, so a
+    // filter change cannot continue from one: it would page through a list
+    // that no longer exists.
+    serve(page(someItems(2), 2, "cursor-1"), page(someItems(1, 9), 1));
+    render(<ItemGrid />);
+    await screen.findByText("Piece 0");
+
+    act(() => {
+      setSearch(`tag=${LINEN}`);
+    });
+    expect(await screen.findByText("Piece 9")).toBeTruthy();
+
+    // Replaced, not appended — and the count is the matching one.
+    expect(screen.queryByText("Piece 0")).toBeNull();
+    expect(await screen.findAllByRole("img")).toHaveLength(1);
+    expect(screen.getByText(/^1 piece,/)).toBeTruthy();
+
+    expect(requested).toHaveLength(2);
+    const second = new URL(requested[1], "http://localhost");
+    expect(second.searchParams.getAll("tag")).toEqual([LINEN]);
+    expect(second.searchParams.get("cursor")).toBeNull();
+  });
+
+  it("does not refetch when something else in the URL changes", async () => {
+    // Only the four parameters the route reads restart the list. A `cursor`
+    // left in the URL by a link, or anything a later screen hangs off it,
+    // must not throw the grid away and fetch it again.
+    serve(page(someItems(2), 2));
+    render(<ItemGrid />);
+    await screen.findByText("Piece 0");
+
+    act(() => {
+      setSearch("cursor=cursor-9&opened=1");
+    });
+    expect(requested).toHaveLength(1);
+  });
+
+  it("ignores a page the previous filter set asked for", async () => {
+    /*
+     * The race this exists for: the unfiltered first page is slow, the user
+     * ticks a filter, the filtered page comes back first, and then the
+     * unfiltered one lands on top of it — a grid showing the whole wardrobe
+     * under an active filter chip. The generation counter is what makes that
+     * impossible, and nothing about it is visible when it breaks.
+     */
+    const pending: Array<(body: ItemsPage) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: unknown) => {
+        requested.push(String(input));
+        return new Promise<Response>((resolve) => {
+          pending.push((body) =>
+            resolve(
+              new Response(JSON.stringify(body), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            ),
+          );
+        });
+      }),
+    );
+
+    render(<ItemGrid />);
+    await screen.findByText(/opening your wardrobe/i);
+
+    act(() => {
+      setSearch(`tag=${LINEN}`);
+    });
+    expect(requested).toHaveLength(2);
+
+    // The filtered answer arrives first.
+    await act(async () => {
+      pending[1](page(someItems(1, 9), 1));
+    });
+    expect(await screen.findByText("Piece 9")).toBeTruthy();
+
+    // Then the abandoned unfiltered one, with a whole wardrobe in it.
+    await act(async () => {
+      pending[0](page(someItems(2), 2, "cursor-1"));
+    });
+    expect(screen.queryByText("Piece 0")).toBeNull();
+    expect(screen.getByText(/^1 piece,/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /show \d+ more/i })).toBeNull();
+  });
+
+  it("continues the filtered list, not the unfiltered one, on show more", async () => {
+    setSearch(`tag=${LINEN}`);
+    serve(
+      page(someItems(2), 3, "cursor-1"),
+      page(someItems(1, 2), 3, null),
+    );
+    render(<ItemGrid />);
+    fireEvent.click(await screen.findByRole("button", { name: /show 1 more/i }));
+    await screen.findByText("Piece 2");
+
+    const second = new URL(requested[1], "http://localhost");
+    expect(second.searchParams.getAll("tag")).toEqual([LINEN]);
+    expect(second.searchParams.get("cursor")).toBe("cursor-1");
   });
 });

@@ -1,0 +1,247 @@
+/*
+ * Filtering — UI design doc §2.3 and §2.4's filter button, active-filter row
+ * and filter sheet. Every value here is a token from `base.css` or the
+ * generated `tokens.css`; nothing on this surface invents a colour, a radius
+ * or a gutter. A test asserts the absence of literal colours, so the sheet is
+ * right in all four palettes by construction rather than by inspection.
+ */
+
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/*
+ * Not a chip: the filter button is a control that opens a surface, so it
+ * takes §2.3's panel radius and the full 44px of drawn height rather than
+ * `HitArea`'s overlay.
+ */
+.filterButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* The live count §2.4 asks for, when filters are on. */
+.badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-chip);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── the active-filter row ── */
+
+.active {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.activeRow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.notice {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.clear {
+  min-height: 44px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* ── chips ── */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/*
+ * Drawn small on purpose (§2.3: `999px` radius, a strip that must not eat the
+ * screen). The 44x44 tap target is `HitArea`'s transparent overlay inside the
+ * chip, which is why there is no large padding here to go looking for.
+ */
+.chip {
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-chip);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chipOn {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.chipCount {
+  color: inherit;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.chipRemove {
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+/* ── the sheet ── */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-end;
+  background: var(--ground);
+}
+
+/*
+ * Full-height (§2.4), with the viewport radius at the top so it reads as a
+ * surface drawn over the wardrobe rather than a second page.
+ */
+.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  width: 100%;
+  height: 100%;
+  padding: var(--gutter-page);
+  padding-bottom: calc(var(--gutter-page) + var(--safe-bottom));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  border-top-left-radius: var(--radius-viewport);
+  border-top-right-radius: var(--radius-viewport);
+  overflow: hidden;
+}
+
+.sheetHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+
+.close {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-lg);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.logic {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-band);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.groupName {
+  font-family: var(--face-title);
+  font-weight: 600;
+  font-size: var(--text-base);
+  letter-spacing: -0.03em;
+}
+
+.sheetFoot {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-top: 1px solid var(--line);
+  padding-top: 11px;
+}
+
+.primary {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-panel);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ghost {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: transparent;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  touch-action: manipulation;
+}

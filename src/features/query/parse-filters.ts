@@ -4,6 +4,12 @@ import { db } from "../../db";
 import { tagTypes, tags } from "../../db/schema";
 import { isUuid } from "../../shared/uuid";
 import {
+  SEARCH_PARAM,
+  SORT_PARAM,
+  TAG_PARAM,
+  UNTAGGED_PARAM,
+} from "./filter-params";
+import {
   DEFAULT_SORT,
   isSort,
   type Sort,
@@ -94,10 +100,14 @@ export type ParseFiltersInput = {
   params: URLSearchParams;
 };
 
-const TAG_PARAM = "tag";
-const UNTAGGED_PARAM = "untagged";
-const SORT_PARAM = "sort";
-const SEARCH_PARAM = "q";
+/*
+ * The four parameter names come from `./filter-params`, which is the pure
+ * half of this file and is what the filter sheet writes URLs with. Four
+ * string literals is a small duplication and a total failure if it drifts: a
+ * sheet writing `tags=` into a URL that reads `tag=` gives a screen where
+ * every chip silently does nothing, which is the one failure mode `dropped`
+ * cannot report.
+ */
 
 /**
  * The vocabulary a filter may name: this account's own, not hidden, and
