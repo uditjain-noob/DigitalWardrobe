@@ -1,4 +1,4 @@
-import type { TagFilter } from "./filters";
+import type { Sort, TagFilter } from "./filters";
 
 /**
  * **The URL side of a filter set, with no database behind it.**
@@ -38,6 +38,19 @@ export const UNTAGGED_PARAM = "untagged";
 export const SORT_PARAM = "sort";
 /** The search term (FR-7.8). */
 export const SEARCH_PARAM = "q";
+/**
+ * Which wardrobe the screen is drawing: the band deck, or one flat grid
+ * (§2.4's segmented switch). `all` means Everything; absent means Categories,
+ * which is the landing state (FR-7.1).
+ *
+ * **Deliberately not part of `filterQueryOf`.** It changes which component
+ * draws the wardrobe, not which pieces are in it, so flipping the switch must
+ * not restart the grid's list or re-issue a count. It survives a filter
+ * change for free, because `rebuild` carries every parameter it does not
+ * recognise.
+ */
+export const VIEW_PARAM = "view";
+const EVERYTHING = "all";
 
 /**
  * The read half of `URLSearchParams`, which is all anything here needs — and
@@ -280,4 +293,111 @@ export function withoutFilter(
 /** Every filter off; the sort and the search term kept. */
 export function withoutFilters(params: FilterParams): URLSearchParams {
   return rebuild(params, [], []);
+}
+
+/**
+ * How many filters the URL is *asking* for — which is the number `dropped`
+ * is measured against.
+ *
+ * A screen needs the difference. "Nothing matches your filters" is the wrong
+ * thing to say when every id in the link was dropped, because then nothing
+ * was filtered at all and an empty result means an empty wardrobe. One count
+ * here and one `dropped.length` from the route is the whole test.
+ */
+export function countFilterParams(params: FilterParams): number {
+  return (
+    unique(params.getAll(TAG_PARAM)).length +
+    unique(params.getAll(UNTAGGED_PARAM)).length
+  );
+}
+
+/**
+ * The same filter query with one or more tag ids **always applied** — the
+ * category a screen is inside, which lives in the *path* rather than the
+ * query string (`/wardrobe/category/[tagId]`).
+ *
+ * It is spliced in here, at the one place both hooks build their query, so
+ * the grid, the facet counts and the relax counts inside a category are
+ * necessarily looking at the same wardrobe. The alternative — each component
+ * appending the category to its own request — is three places for one of
+ * them to forget.
+ *
+ * It goes through `filterQueryOf` again rather than being concatenated, so
+ * the result stays the canonical, de-duplicated string `useItems` compares
+ * by value: the scope id may also be in the URL, and the same filter set
+ * written two ways would refetch the grid for nothing.
+ *
+ * **It widens, within a dimension.** A scoped Category tag and a Category
+ * tag from the URL combine as FR-7.4's any-of, so inside "shirts" a URL
+ * naming "dresses" asks for both. The screens avoid producing that — a
+ * category's quick filters exclude the band's own dimension — and
+ * `NoMatches` refuses to price a way out it cannot honestly offer.
+ */
+export function withScopeTags(
+  query: string,
+  scope?: readonly string[],
+): string {
+  if (scope === undefined || scope.length === 0) {
+    return query;
+  }
+  const merged = new URLSearchParams();
+  for (const id of scope) merged.append(TAG_PARAM, id);
+  for (const [key, value] of new URLSearchParams(query)) {
+    merged.append(key, value);
+  }
+  return filterQueryOf(merged);
+}
+
+/**
+ * How the count line names the order it is in (FR-7.9).
+ *
+ * `Record<Sort, string>` with a **type-only** import of `Sort`: a fifth sort
+ * added to `./filters` is a compile error here rather than a count line that
+ * quietly keeps saying "newest first". The import is erased, so none of
+ * `filters.ts` — `db`, `pg`, the Drizzle schema — reaches the browser bundle
+ * that imports this module.
+ */
+const SORT_LABELS: Record<Sort, string> = {
+  newest: "newest first",
+  oldest: "oldest first",
+  name_asc: "by name, A to Z",
+  name_desc: "by name, Z to A",
+};
+
+/**
+ * The label for a raw `sort` parameter, with the same fallback `parseFilters`
+ * applies: an unrecognised sort is `newest`, silently, because the wardrobe
+ * is all there in a different order.
+ *
+ * `newest` is spelled out rather than imported from `DEFAULT_SORT`, which is
+ * a runtime value in `./filters` and cannot be pulled into a client bundle.
+ * The two must agree; this is the only place that copy exists.
+ */
+export function sortLabel(raw: string | null | undefined): string {
+  return raw !== null && raw !== undefined && raw in SORT_LABELS
+    ? SORT_LABELS[raw as Sort]
+    : SORT_LABELS.newest;
+}
+
+/** Whether the URL is asking for the flat grid rather than the band deck. */
+export function isEverything(params: FilterParams): boolean {
+  return params.get(VIEW_PARAM) === EVERYTHING;
+}
+
+/**
+ * The next URL for the segmented switch: this view, **every filter kept**
+ * (§2.4). The default view is the absence of the parameter, so Categories
+ * leaves no trace in a link.
+ */
+export function withView(
+  params: FilterParams,
+  everything: boolean,
+): URLSearchParams {
+  const next = new URLSearchParams();
+  for (const [key, value] of params.entries()) {
+    if (key === VIEW_PARAM) continue;
+    next.append(key, value);
+  }
+  if (everything) next.set(VIEW_PARAM, EVERYTHING);
+  return next;
 }

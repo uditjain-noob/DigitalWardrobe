@@ -40,6 +40,10 @@
  * carries filters (in which case the filter button shows the live count
  * §2.4 asks for). The default wardrobe open — no filters, sheet shut — costs
  * no request; `useItems` is already fetching the grid beside it.
+ *
+ * The nothing-matches screen (`relax`) is the one caller that wants the
+ * aggregates and **not** the total: its total is zero, which is the reason it
+ * is on screen, so it asks the facets route only.
  */
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -55,11 +59,23 @@ import {
   withoutFilter,
   withoutFilters,
   withTagToggled,
+  withScopeTags,
   withUntaggedToggled,
   type FilterVocabulary,
   type VocabularyIndex,
 } from "../features/query/filter-params";
 import type { TagFilter } from "../features/query/filters";
+
+/**
+ * One priced way out of an empty result (FR-7.7): drop this filter, see this
+ * many pieces. `relaxCounts`' answer, as the facets route renames it — in
+ * that payload `dropped` already means the URL ids that could not be applied
+ * at all.
+ */
+export type RelaxOffer = {
+  filter: TagFilter;
+  count: number;
+};
 
 export type UseFilters = {
   /** The URL's filters, grouped by dimension (FR-7.4). */
@@ -68,6 +84,11 @@ export type UseFilters = {
   index: VocabularyIndex;
   /** Pieces each tag would still reach given the *other* filters (FR-7.3). */
   facets: Record<string, number> | null;
+  /**
+   * What dropping each applied filter on its own would give (FR-7.7), or
+   * `null` when nobody asked — which is not the same as "no way out".
+   */
+  relax: RelaxOffer[] | null;
   /** Pieces the whole filter set reaches, or `null` while unknown. */
   matchCount: number | null;
   /**
@@ -91,6 +112,20 @@ export type UseFiltersInput = {
    * "counts are wanted at all".
    */
   counts?: boolean;
+  /**
+   * Whether the caller is drawing the nothing-matches screen and needs the
+   * price of each way out. Separate from `counts` because the two surfaces
+   * never coexist — a sheet is open over a grid, and this is the grid having
+   * nothing in it — and because this one is paid *after* the grid comes back
+   * empty rather than on every filtered open.
+   */
+  relax?: boolean;
+  /**
+   * Tag ids applied on top of the URL's filters — the category the screen is
+   * inside. The same splice `useItems` makes, so the chips and the grid
+   * behind them count one wardrobe (`withScopeTags`).
+   */
+  scope?: readonly string[];
 };
 
 const ITEMS_ENDPOINT = "/api/items";
@@ -99,11 +134,18 @@ const FACETS_ENDPOINT = "/api/items/facets";
 type Counts = {
   /** `null` when the sheet is shut: not counted, which is not the same as all zero. */
   facets: Record<string, number> | null;
-  total: number;
+  /** `null` when nobody is drawing a way out of an empty result. */
+  relax: RelaxOffer[] | null;
+  /** `null` when nothing on screen shows a total. */
+  total: number | null;
   dropped: string[];
 };
 
-type FacetsPayload = { facets?: Record<string, number>; dropped?: string[] };
+type FacetsPayload = {
+  facets?: Record<string, number>;
+  relax?: RelaxOffer[];
+  dropped?: string[];
+};
 type PagePayload = { total?: number; dropped?: string[] };
 
 function withQuery(endpoint: string, query: string): string {
@@ -122,14 +164,21 @@ export function useFilters(input: UseFiltersInput): UseFilters {
 
   // A string, so the effect below compares by value: two `URLSearchParams`
   // describing the same filter set are different objects every render.
-  const query = filterQueryOf(params);
+  const query = withScopeTags(filterQueryOf(params), input.scope);
   const filtered = hasFilterParams(params);
   // The per-tag counts are two aggregate statements and are only drawn on the
   // open sheet, so they are asked for only when it is open. The *total* is
   // also what the filter button's live count shows (§2.4), and it is one
   // `count(*)` — so it is asked for whenever the URL carries filters.
   const wantFacets = input.counts === true;
-  const wanted = wantFacets || filtered;
+  // The relax counts come from the same route as the facets, so wanting
+  // either is what issues that request.
+  const wantRelax = input.relax === true;
+  const wantAggregates = wantFacets || wantRelax;
+  // Nothing-matches already knows its total: it is zero, which is why that
+  // screen is on. Asking for it again would be a round trip to be told so.
+  const wantTotal = wantFacets || (filtered && !wantRelax);
+  const wanted = wantAggregates || wantTotal;
 
   const [counts, setCounts] = useState<Counts | null>(null);
 
@@ -160,19 +209,20 @@ export function useFilters(input: UseFiltersInput): UseFilters {
             credentials: "same-origin",
           });
         const [pageResponse, facetsResponse] = await Promise.all([
-          ask(ITEMS_ENDPOINT, page.toString()),
-          wantFacets ? ask(FACETS_ENDPOINT, query) : null,
+          wantTotal ? ask(ITEMS_ENDPOINT, page.toString()) : null,
+          wantAggregates ? ask(FACETS_ENDPOINT, query) : null,
         ]);
-        if (!pageResponse.ok || facetsResponse?.ok === false) {
+        if (pageResponse?.ok === false || facetsResponse?.ok === false) {
           throw new Error("counts unavailable");
         }
-        const pageBody = (await pageResponse.json()) as PagePayload;
+        const pageBody = ((await pageResponse?.json()) ?? {}) as PagePayload;
         const facetsBody = ((await facetsResponse?.json()) ??
           {}) as FacetsPayload;
         if (!live) return;
         setCounts({
           facets: wantFacets ? facetsBody.facets ?? {} : null,
-          total: pageBody.total ?? 0,
+          relax: wantRelax ? facetsBody.relax ?? [] : null,
+          total: wantTotal ? pageBody.total ?? 0 : null,
           // Either route answers with it and they cannot disagree: they parse
           // the same query string through the same `parseFilters`.
           dropped: pageBody.dropped ?? facetsBody.dropped ?? [],
@@ -188,7 +238,7 @@ export function useFilters(input: UseFiltersInput): UseFilters {
     return () => {
       live = false;
     };
-  }, [query, wanted, wantFacets]);
+  }, [query, wanted, wantFacets, wantRelax, wantAggregates, wantTotal]);
 
   const go = useCallback(
     (next: URLSearchParams) => {
@@ -208,6 +258,7 @@ export function useFilters(input: UseFiltersInput): UseFilters {
     filters,
     index,
     facets: counts?.facets ?? null,
+    relax: counts?.relax ?? null,
     matchCount: counts?.total ?? null,
     dropped: counts?.dropped ?? [],
     isTagActive: useCallback((tagId) => isTagActive(params, tagId), [params]),

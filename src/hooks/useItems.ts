@@ -28,7 +28,10 @@
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { filterQueryOf } from "../features/query/filter-params";
+import {
+  filterQueryOf,
+  withScopeTags,
+} from "../features/query/filter-params";
 import type { ItemSummary } from "../features/items/list";
 
 /** What the grid is doing. `error` with items already shown means the *next* page failed. */
@@ -38,6 +41,19 @@ export type UseItems = {
   items: ItemSummary[];
   /** The matching count (FR-7.7), not the number loaded so far. */
   total: number;
+  /**
+   * The ids in the URL the server could not apply — a bookmark naming a tag
+   * that has since been deleted (Review Focus 3).
+   *
+   * **Task 10 left this off deliberately** and said Task 11 would add it back
+   * *with the screen that shows it*, which is what happened. The screen is
+   * `NoMatches`, and it needs this from *here* rather than from `useFilters`:
+   * the grid's own request is the one whose result is on screen, and the
+   * decision it drives — "nothing matches your filters" versus "nothing in
+   * here yet" — is wrong whenever every id in the link was dropped, because
+   * then nothing was filtered and an empty result is an empty wardrobe.
+   */
+  dropped: string[];
   loadMore: () => void;
   hasMore: boolean;
   state: ItemsState;
@@ -45,15 +61,14 @@ export type UseItems = {
   retry: () => void;
 };
 
-/*
- * **`dropped` is deliberately not returned here.** `GET /api/items` carries
- * it, but the screen that says a filter was removed is the active-filter row
- * (`FilterChips`, fed by `useFilters`), and this hook has no component
- * between it and the grid that would render it. A return value with no reader
- * is a return value that goes stale. Task 11's nothing-matches state is the
- * next thing that wants it, and can add it back with the screen that shows
- * it.
- */
+export type UseItemsInput = {
+  /**
+   * Tag ids applied on top of the URL's filters — the category a screen is
+   * *inside*, which lives in the path (`/wardrobe/category/[tagId]`). See
+   * `withScopeTags`.
+   */
+  scope?: readonly string[];
+};
 
 const ITEMS_ENDPOINT = "/api/items";
 
@@ -61,6 +76,7 @@ type ItemsPage = {
   items: ItemSummary[];
   nextCursor: string | null;
   total: number;
+  dropped?: string[];
 };
 
 /** `/api/items`, carrying the URL's filters and, for a later page, a cursor. */
@@ -73,9 +89,10 @@ function endpointFor(query: string, cursor: string | null): string {
   return search === "" ? ITEMS_ENDPOINT : `${ITEMS_ENDPOINT}?${search}`;
 }
 
-export function useItems(): UseItems {
+export function useItems(input: UseItemsInput = {}): UseItems {
   const [items, setItems] = useState<ItemSummary[]>([]);
   const [total, setTotal] = useState(0);
+  const [dropped, setDropped] = useState<string[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [state, setState] = useState<ItemsState>("loading");
   const [attempt, setAttempt] = useState(0);
@@ -84,7 +101,10 @@ export function useItems(): UseItems {
   // a value the effect below can compare: two `URLSearchParams` describing
   // the same filter set are different objects on every render. A `cursor` in
   // the URL is deliberately *not* here — paging is this hook's own state.
-  const query = filterQueryOf(useSearchParams());
+  // The scope — the category this screen is inside — is spliced in by
+  // `withScopeTags`, so it travels with the list and a change of category
+  // restarts it exactly as a change of filter does.
+  const query = withScopeTags(filterQueryOf(useSearchParams()), input.scope);
   // Read by `loadMore`, which fires from a click long after the render that
   // set it, and must continue the list the user is actually looking at.
   const liveQuery = useRef(query);
@@ -122,6 +142,7 @@ export function useItems(): UseItems {
           from === null ? page.items : [...before, ...page.items],
         );
         setTotal(page.total);
+        setDropped(page.dropped ?? []);
         cursor.current = page.nextCursor;
         setHasMore(page.nextCursor !== null);
         setState("ready");
@@ -162,6 +183,9 @@ export function useItems(): UseItems {
     // it, so it goes with the list it belongs to.
     cursor.current = null;
     setItems([]);
+    // Belongs to the filter set that is being abandoned: a notice about a
+    // deleted tag must not outlive the link that named it.
+    setDropped([]);
     setHasMore(false);
     void load(null, query, generation.current);
   }, [wanted, query, load]);
@@ -176,5 +200,5 @@ export function useItems(): UseItems {
     setAttempt((n) => n + 1);
   }, []);
 
-  return { items, total, loadMore, hasMore, state, retry };
+  return { items, total, dropped, loadMore, hasMore, state, retry };
 }

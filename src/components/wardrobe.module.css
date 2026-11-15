@@ -166,3 +166,170 @@
   font-size: var(--text-sm);
   color: var(--dim);
 }
+
+/*
+ * A text action among full-width ones: the nothing-matches screen's "Clear
+ * all", which is deliberately not drawn as one of the priced offers above it.
+ * 44px of height, per NFR-8.2, without 44px of button.
+ */
+.textAction {
+  min-height: 44px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* ── Categories ↔ Everything (§2.4's segmented switch) ── */
+
+.switch {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-chip);
+  overflow: hidden;
+}
+
+/*
+ * Drawn at the design's segmented height rather than 44px, which is why both
+ * halves carry `min-height: 44px` on the *control* instead: a switch is two
+ * controls side by side, so each one's own box can be the tap target without
+ * `HitArea`'s overlay and without the strip eating the screen.
+ */
+.segment {
+  min-height: 44px;
+  padding: 0 15px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.segmentOn {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* ── the band deck ── */
+
+.deck {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-band);
+}
+
+.band {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bandHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 9px;
+}
+
+.bandName {
+  font-family: var(--face-title);
+  font-weight: 600;
+  font-size: var(--text-lg);
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.bandCount {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * A horizontal fan (§2.3), scrolled rather than wrapped: a band is a sample
+ * of a category, and a band that wrapped to four rows would push the next
+ * category off the screen and turn the deck back into a grid.
+ */
+.fan {
+  display: flex;
+  gap: var(--gutter-grid);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+
+.fanItem {
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+}
+
+/*
+ * §2.3's 74x96 chip. `--field` is the colour field §2.4 describes, and it
+ * defaults to the theme's cutout ground: plan 3 sets it per chip and knocks
+ * the cutout out of it, without this rule changing (FR-4.1, NFR-3.7).
+ */
+.swatch {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 74px;
+  height: 96px;
+  background: var(--field, var(--cut));
+  border-radius: var(--radius-swatch);
+  overflow: hidden;
+}
+
+/* The second Colour tag's narrow band. Nothing draws it yet — `swatchField`. */
+.swatchSecond {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 14px;
+}
+
+.swatchPhoto {
+  width: 100%;
+  height: 100%;
+  /* `contain`, for the reason the grid's `.photo` gives: cropping the hem off
+     a dress makes the record wrong. */
+  object-fit: contain;
+}
+
+.swatchBlank {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+/* ── inside a category ── */
+
+.back {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.back a {
+  text-decoration: underline;
+}
+
+/* The quick filters, as a strip that scrolls rather than a block that wraps. */
+.quickFilters {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
