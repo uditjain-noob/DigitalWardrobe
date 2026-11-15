@@ -105,8 +105,18 @@ function toOutfit(row: OutfitRow): Outfit {
  * about which rows they are talking about — the same move `ownedItem` and
  * `ownedTag` make, for the reason plan 2 recorded: two spellings of a scope
  * is how a confirmation consents to one set and the write touches another.
+ *
+ * **Exported for the rest of plan 4**, and that is the whole point of it:
+ * membership (Task 2), outfit tags (Task 3) and covers (Task 4) all have to
+ * ask the same question, and three private copies of it is the drift this
+ * comment was written to prevent. Import it; do not re-spell it.
+ *
+ * **Callers must reject a malformed `outfitId` first** — every function in
+ * this file opens with `isUuid`. A non-uuid compared against a `uuid` column
+ * raises SQLSTATE 22P02, which would escape as a 500 from an id a URL can
+ * carry; `parseFilters` guards its ids for exactly this reason.
  */
-function ownedOutfit(userId: string, outfitId: string) {
+export function ownedOutfit(userId: string, outfitId: string) {
   return and(eq(outfits.id, outfitId), eq(outfits.userId, userId));
 }
 
