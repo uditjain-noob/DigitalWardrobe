@@ -8,12 +8,15 @@ A mobile-first web app: a photographic record of everything you own to wear, so 
 answer questions about your own wardrobe when you are not standing in front of it. Personal
 project, one primary user, open signup.
 
-**Status: milestone 1 reached — the app works. Plan 2's backend is complete; its screens are
-next.** The user photographs real clothes on a phone and sees them in the wardrobe, and the
-filter engine answers any-of/all-of over their own vocabulary — but there is no filter *screen*
-yet, so that capability is reachable only from code. The app builds
-and the suite runs against a real Postgres and Garage. For how far along it is, read the
-ledger named below — not this file, which has already gone stale once.
+**Status: plan 2 is complete — tags and filtering are a thing you can tap.** The user
+photographs real clothes on a phone, sees them in the wardrobe under names derived from their
+own tags, and can filter, search, sort, band by category, open a piece, edit its tags, manage
+the whole vocabulary, and archive and restore. Plan 1 Tasks 1–16 and plan 2 Tasks 1–14 are
+done. **757 tests, 66 files**; `tsc`, lint and a production build clean. What has *not* been
+done is the Swatch Deck's defining device — the chip that is a field of the garment's own
+colour with the garment cut out of it — which needs plan 3 (see the Plan order row). For how
+far along it is, read the ledger named below — not this file, which has already gone stale
+once.
 
 **Milestone 1 is reached** — "runs on the laptop, usable from a phone on the same wifi".
 Plan 1 Tasks 1–16 are done (17 account deletion and 18 deploy are milestone 2), plus a bottom
@@ -53,15 +56,15 @@ built by any plan.
 
 | | |
 |---|---|
-| Executing | **plan 2 of 4**, `docs/superpowers/plans/2026-11-04-wardrobe-02-vocabulary-and-filtering.md` — **its whole backend is done** (Tasks 1–9). Everything left is screens: 10 the filter sheet, 11 the four wardrobe states with category bands, 12 editing a piece, 13 the vocabulary screens, 14 search/sorting/archive |
+| Executing | **plan 2 is complete** (Tasks 1–14), `docs/superpowers/plans/2026-11-04-wardrobe-02-vocabulary-and-filtering.md`. **Next is plan 4** (outfits), `docs/superpowers/plans/2026-11-04-wardrobe-04-outfits.md`, then plan 3 (AI autofill) last |
 | Method | **subagent-driven** (`superpowers:subagent-driven-development`) — the user chose this |
 | Branch | `feat/plan-1-foundation`, branched from `design/wardrobe-phase-1` |
 | Ledger | `.superpowers/sdd/2026-11-03-wardrobe-01-foundation-and-capture/progress.md` — one continuous ledger, carried into plan 2 rather than restarted |
 | Plan order | **1 → 2 → 4 → 3**, at the user's direction. AI autofill (plan 3) is last: it is the most impressive part and the least useful until there is a wardrobe to autofill. **Consequence the user accepted knowingly:** Swatch Deck's defining device — a chip that is a field of the garment's own colour with the garment cut out of it — needs plan 3's background removal, so the look that chose the direction arrives last |
 | Next | see the ledger's last `Task <N>: complete` line — that is the truth, not this table |
 | Milestone | 1 reached (local). Milestone 2 is the Oracle box: deploy, caps, account deletion |
-| Parked | [HARDENING.md](HARDENING.md) — 39 open, 6 closed, each with the measurement that found it. None blocks local use |
-| Suite | **602 tests, 49 files.** `npm test`; `TEST_SUFFIX=_b npm test` for a parallel run |
+| Parked | [HARDENING.md](HARDENING.md) — 44 open, 6 closed, each with the measurement that found it. None blocks local use |
+| Suite | **757 tests, 66 files.** `npm test`; `TEST_SUFFIX=_b npm test` for a parallel run |
 | Phone | `npm run use-lan-ip` rewrites `.env`'s two browser-facing URLs after a DHCP change, then restart. Both `APP_URL` and `S3_ENDPOINT` end up in URLs **the browser** fetches, so neither may say `localhost` or a stale address |
 | Running it | `npm run dev:all` — the app **and** the photo worker; with only the web process up, every upload sits on "Processing" forever |
 

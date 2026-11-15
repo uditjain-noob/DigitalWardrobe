@@ -14,21 +14,31 @@ Three moments drove the design:
 Plus one thing that follows: combinations that worked are worth keeping, so you can recall
 them instead of re-deriving them.
 
-> **Status: it works.** You can sign up, photograph clothes from a phone, and see them in
-> your wardrobe — with names it derives from your own tags rather than a date. Plan 1 is
-> complete to its local milestone: accounts, the image pipeline, a background worker,
-> ownership-checked photo serving, four themes, the grid, bulk capture, navigation. Plan 2's
-> whole engine is done too — tags, a vocabulary you define, and filtering that combines values
-> within a dimension as *any of* and across dimensions as *all of*, with search over names,
-> tag names and tag descriptions. **602 tests** against a real Postgres and a real object
-> store.
+> **Status: it works, and filtering is now something you can tap.** You can sign up,
+> photograph clothes from a phone, and see them in your wardrobe — with names derived from
+> your own tags rather than a date. Plan 1 is complete to its local milestone: accounts, the
+> image pipeline, a background worker, ownership-checked photo serving, four themes, the
+> grid, bulk capture, navigation. **Plan 2 is complete**: tags, a vocabulary you define and
+> manage, filtering that combines values within a dimension as *any of* and across dimensions
+> as *all of*, search over names and tag names and tag descriptions, category bands, sorting,
+> editing a piece's tags, merging duplicate tags, and an archive you can restore from. The
+> filter set lives in the URL, so a view you rely on is a bookmark. **757 tests** against a
+> real Postgres and a real object store.
 >
-> The gap worth naming: that filtering has **no screen yet**. The engine answers correctly and
-> is measured at 25 ms against a 300 ms budget on a full-size wardrobe, but the filter sheet
-> and the category bands are the next five tasks. Also not yet: it runs on a laptop rather
-> than a server, there are no per-account caps, and the background removal that gives the
-> design its name is in plan 3, which is scheduled last — a trade made deliberately, since
-> tags are more useful sooner than a prettier chip.
+> Measured rather than asserted: at 1,000 pieces with 50 dimensions and 1,000 tags, the four
+> reads behind a filtered wardrobe run in 3.0–7.1 ms against a 300 ms budget, slowest of
+> twenty runs under 9 ms. The numbers, the machine and the row counts are in
+> `docs/superpowers/plans/notes/01-launch-gates.md` — along with the half that is **not**
+> measured, a filter apply on a throttled phone, which is render and network as well as SQL.
+>
+> The gap worth naming: **the chip that gave the design its name does not exist yet.** The
+> Swatch Deck's defining device is a chip that is a field of the garment's own colour with the
+> garment cut out of it, and that needs the background removal in plan 3 — which is scheduled
+> last, deliberately, because tags are more useful sooner than a prettier chip. There is a
+> second reason it waits, found while building the bands: the field needs a colour *value*,
+> and a Colour tag stores a *name* ("beige"). Inventing a hex for the word would put a colour
+> in the record that nobody chose. Also not yet: it runs on a laptop rather than a server, and
+> there are no per-account caps.
 
 ---
 
@@ -134,14 +144,22 @@ the app is the thing you wanted.
   identified the other's photographs as rubbish.
 - **Five defects appeared only on a phone** — every one invisible on `localhost`, which is the
   one origin every test and every local browse uses.
-- **Fourteen tests could not fail**, or passed by coin toss, or did not test what they claimed.
-  Several were specified by the plans themselves. The shapes recur: an assertion comparing two
-  values that are equal by construction; rows tied on an ordering column where a uuid tiebreak
-  matched the expected order about half the time; a concurrency test whose two calls never
-  actually overlapped, because the connection pool was cold; a case-insensitivity test that
-  could not fail because the database's collation already ignored case; and a capitalisation
-  test using an emoji, where the transformation is a no-op on a lone surrogate. All are named
-  in the ledger.
+- **Twenty-four tests could not fail**, or passed by coin toss, or did not test what they
+  claimed. Most were specified by the plans themselves. The shapes recur: an assertion
+  comparing two values that are equal by construction; rows tied on an ordering column where a
+  uuid tiebreak matched the expected order about half the time; a concurrency test whose two
+  calls never actually overlapped, because the connection pool was cold; a case-insensitivity
+  test that could not fail because the database's collation already ignored case; a
+  capitalisation test using an emoji, where the transformation is a no-op on a lone surrogate;
+  a permission test whose input was rejected on validation *before* the ownership check it
+  meant to exercise; a toggle test that a toggle doing nothing at all would pass, because the
+  test supplied the state it then asserted; and a styling assertion that could never fire,
+  because jsdom stores a CSS shorthand containing `var()` unparsed. All are named in the
+  ledger.
+- **Three capabilities shipped unreachable**, each with working code, tests, and no way in:
+  bulk capture reachable only from the empty wardrobe, a reorder endpoint with no caller, and
+  an item-detail screen no tile linked to. The user found the first one by using the app.
+  A passing test for a screen says nothing about whether anything navigates to it.
 
 The habit that catches these is cheap and worth stating: **after writing an assertion, break
 the thing it guards and watch it go red.** Every weak test above survived its own suite and
