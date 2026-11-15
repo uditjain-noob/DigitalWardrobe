@@ -33,6 +33,13 @@ const envSchema = z.object({
   // number a form will accept.
   MAX_TAG_TYPES_PER_ACCOUNT: z.coerce.number().int().positive(),
   MAX_TAGS_PER_ACCOUNT: z.coerce.number().int().positive(),
+  // NFR-6.1's "several hundred outfits per account", as a cap. Like the
+  // vocabulary caps above and unlike the storage ones, this bounds a
+  // performance promise rather than a bill: an outfit row is a handful of
+  // bytes, but NFR-6.2 requires the library to stay inside NFR-2's targets at
+  // the scale that was designed for, and the cap is what keeps that
+  // falsifiable.
+  MAX_OUTFITS_PER_ACCOUNT: z.coerce.number().int().positive(),
   CAP_EXEMPT_EMAILS: commaSeparatedList,
 });
 

@@ -405,3 +405,190 @@ export const itemTags = pgTable(
     check("item_tags_source_check", sql`${table.source} in ('user', 'auto')`),
   ],
 );
+
+/**
+ * A combination that worked, kept (FR-9.1): **a named set of pieces, not a
+ * template.** There are no slots here and no required positions — nothing in
+ * this table or the next says "one top and one bottom", because an outfit is
+ * whatever the user wore.
+ *
+ * `name` is nullable and that is the ordinary state: FR-9.4 gives an unnamed
+ * outfit a date-derived name, the same arrangement `items.name` has, and the
+ * derivation lives in `src/features/outfits/name.ts` rather than being
+ * written into the column — a stored placeholder would freeze at the moment
+ * of creation and would have to be rewritten by any later change to the rule.
+ *
+ * `cover_photo_id` is FR-9.7's optional photograph of the user wearing the
+ * outfit, and it is **deliberately not a reference to `photos`**. That is the
+ * structural half of NFR-4.5's promise that photographs of people go nowhere:
+ * `photos` is the table the normalisation worker claims from, the table plan
+ * 3's autofill reads to find bytes to send to a provider, and the table Task
+ * 11's orphan sweep walks. A cover row in it would be picked up by each of
+ * them by default, and the only thing standing between a person's photograph
+ * and a provider request would be a predicate somebody has to remember to
+ * write. A cover is instead stored under its own key prefix
+ * (`users/{userId}/outfits/{outfitId}/`, plan 4 Task 4's `coverKey`), which no
+ * sweep over `photos` can reach, and this column is the version token the
+ * stable cover URL carries. Task 4 owns what it is set to and what deleting
+ * an outfit does with the objects behind it.
+ *
+ * **Two or more pieces (FR-9.3) is not a constraint here, and must not
+ * become one.** It is enforced at the two places it can be violated —
+ * creation (`createOutfit`) and removal (Task 2's `removePieces`) — because
+ * permanently deleting a piece legitimately reduces an outfit below two
+ * (Review Focus 2), and a CHECK or a trigger would make that intermediate
+ * state unwritable: deleting a garment would fail with a constraint violation
+ * on a table the user was not thinking about.
+ */
+export const outfits = pgTable(
+  "outfits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name"),
+    coverPhotoId: uuid("cover_photo_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    /**
+     * The library, in its default order (FR-11.1, NFR-6.2) — newest first,
+     * with `id` behind `created_at` because a bulk insert ties every row in
+     * it to the microsecond (`now()` is the transaction timestamp).
+     *
+     * Ascending, for the reason `items_user_id_created_at_id_active_idx`
+     * states: both date sorts reverse together, so one ascending index serves
+     * newest-first as a backward scan and oldest-first as a forward one. It
+     * also serves the `user_id` foreign key's own lookups, which is what
+     * account deletion needs.
+     *
+     * Not partial: an outfit has no archived state. An outfit whose every
+     * piece is archived stays in the library (Review Focus 1) — it is a
+     * record of something that happened.
+     */
+    index("outfits_user_id_created_at_id_idx").on(
+      table.userId,
+      table.createdAt,
+      table.id,
+    ),
+  ],
+);
+
+/**
+ * Which pieces are in which outfit. The primary key `(outfit_id, item_id)` is
+ * what makes adding a piece that is already there idempotent rather than a
+ * crash, and it is why the same piece can be in any number of outfits while
+ * never being in one of them twice (FR-9.3).
+ *
+ * `position` is dense and reassigned on every membership write (Task 2). The
+ * moodboard composition reads it directly — slot *n* belongs to the piece at
+ * position *n* — so it is what makes an outfit look the same on the library
+ * card and on its own screen. It is not a slot in the template sense: nothing
+ * requires a particular kind of garment at a particular position.
+ *
+ * Both foreign keys cascade, and the two deletions mean different things:
+ * deleting the **outfit** takes its memberships and keeps every piece
+ * (FR-9.8), and permanently deleting a **piece** takes its memberships and
+ * keeps every outfit — reduced, possibly below two, which Task 6 answers
+ * explicitly rather than leaving to a constraint.
+ *
+ * There is no `user_id`, for `item_tags`' reason: ownership comes from
+ * `outfits.user_id` and `items.user_id`, both checked at one boundary before
+ * anything is written, and a third copy would be a third thing that can
+ * disagree. It is also what makes account deletion automatic — every row here
+ * hangs off two parents that each cascade from `users`.
+ */
+export const outfitItems = pgTable(
+  "outfit_items",
+  {
+    outfitId: uuid("outfit_id")
+      .notNull()
+      .references(() => outfits.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.outfitId, table.itemId] }),
+    /**
+     * The primary key leads with `outfit_id`, so the `item_id` foreign key
+     * has no index of its own — and the reverse direction is a read the app
+     * does constantly: "every outfit this piece is in" is Task 2's
+     * `outfitsContaining` (FR-7.11), FR-8.4's `affectedOutfits` on the delete
+     * confirmation, and the archive screen's `outfitCount` (FR-8.2). It is
+     * also what makes `delete from items` cheap instead of a sequential scan
+     * of every membership row in the table.
+     *
+     * `outfit_id` second rather than nothing, for
+     * `item_tags_tag_id_item_id_idx`' reason: those reads ask for exactly
+     * this pair, so the index answers them without touching the heap.
+     */
+    index("outfit_items_item_id_outfit_id_idx").on(table.itemId, table.outfitId),
+  ],
+);
+
+/**
+ * The tags on an outfit (FR-9.5) — **the same vocabulary as items**, drawn
+ * from the types that declare `applies_to_outfits`. The declaration is
+ * enforced on the write as well as the read (Task 3, following `item_tags`'
+ * argument), so a garment-only dimension cannot land here at all; the column
+ * set is deliberately the same shape as `item_tags` so the two tagging
+ * surfaces cannot drift apart.
+ *
+ * Because `tag_id` references `tags`, plan 2's vocabulary operations already
+ * reach outfits: renaming a tag renames it here (there is one row carrying
+ * the name), deleting one removes it from every outfit by cascade, and
+ * merging two is `insert … on conflict do nothing` for outfits as well.
+ *
+ * ## The shape Review Focus 4 needs
+ *
+ * FR-11.3 filters outfits by tags, and the hard case is **"does not contain
+ * X" for an outfit with no tags at all**: it must match, because an outfit
+ * with nothing on it certainly does not carry X. Expressed as
+ * `not exists (select 1 from outfit_tags where outfit_id = outfits.id and
+ * tag_id = $1)` that is right by construction — an outfit with no rows here
+ * produces no row there — and the primary key, leading with `outfit_id`,
+ * makes each probe an index lookup rather than a scan. The
+ * `not in (select tag_id …)` spelling is the one that gets it wrong, and it
+ * gets it wrong in a second way too: a single null in the subquery makes the
+ * whole predicate null and the outfit vanishes from both halves of the
+ * filter.
+ *
+ * The reverse index is the other direction — "which outfits carry this tag" —
+ * which the facet counts, `previewDeleteTag`'s outfit half and the `tag_id`
+ * foreign key all need.
+ */
+export const outfitTags = pgTable(
+  "outfit_tags",
+  {
+    outfitId: uuid("outfit_id")
+      .notNull()
+      .references(() => outfits.id, { onDelete: "cascade" }),
+    tagId: uuid("tag_id")
+      .notNull()
+      .references(() => tags.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["user", "auto"] })
+      .notNull()
+      .default("user"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.outfitId, table.tagId] }),
+    index("outfit_tags_tag_id_outfit_id_idx").on(table.tagId, table.outfitId),
+    // `text(..., { enum })` emits no SQL — measured on `photos.status`, which
+    // accepted `'banana'` until its CHECK existed. The same constraint as
+    // `item_tags.source` for the same reason: FR-5.14's column decides
+    // whether the user confirmed a tag, and a third value renders as
+    // "confirmed by nobody" in a UI that only branches two ways.
+    check("outfit_tags_source_check", sql`${table.source} in ('user', 'auto')`),
+  ],
+);

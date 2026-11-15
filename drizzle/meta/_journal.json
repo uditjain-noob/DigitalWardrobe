@@ -64,6 +64,13 @@
       "when": 1794640084892,
       "tag": "0008_white_ultragirl",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794757419534,
+      "tag": "0009_condemned_khan",
+      "breakpoints": true
     }
   ]
 }

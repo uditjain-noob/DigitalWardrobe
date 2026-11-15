@@ -20,6 +20,8 @@
  * import still resolves and there is still exactly one definition of each.
  */
 
+import { longDateUtc } from "../../shared/date";
+
 /**
  * The first character in upper case, and **nothing else touched** — "Beige
  * overshirt", not "Beige Overshirt".
@@ -60,15 +62,17 @@ function present(value: string | null | undefined): string | null {
  * removes that, and it is not worth a timezone preference on the account to
  * fix a placeholder.
  */
-const PLACEHOLDER_DATE = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-  timeZone: "UTC",
-});
-
+/**
+ * The date itself is `longDateUtc` (`src/shared/date.ts`) since plan 4 Task
+ * 1, which needed the same long date for an unnamed *outfit* (FR-9.4). The
+ * formatter was private to this file and is now shared rather than spelled
+ * twice: the two placeholders are read on the same screens, and two
+ * `Intl.DateTimeFormat`s with the same four options is how one of them
+ * eventually gets a fifth. The string this returns is byte-identical to
+ * before.
+ */
 export function placeholderName(createdAt: Date): string {
-  return `Piece added ${PLACEHOLDER_DATE.format(createdAt)}`;
+  return `Piece added ${longDateUtc(createdAt)}`;
 }
 
 export type DerivedNameInput = {

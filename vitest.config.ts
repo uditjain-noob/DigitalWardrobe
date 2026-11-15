@@ -26,6 +26,9 @@ const testEnvDefaults: Record<string, string> = {
   MAX_STORAGE_BYTES_PER_ACCOUNT: "5368709120",
   MAX_TAG_TYPES_PER_ACCOUNT: "50",
   MAX_TAGS_PER_ACCOUNT: "1000",
+  // NFR-6.1's upper end, matching `.env.example`. The cap test fills it with
+  // real rows, so this is also the size of one bulk insert.
+  MAX_OUTFITS_PER_ACCOUNT: "500",
   CAP_EXEMPT_EMAILS: "",
 };
 

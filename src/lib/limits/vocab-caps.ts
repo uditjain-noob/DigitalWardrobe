@@ -4,6 +4,7 @@ import { db } from "../../db";
 import { tagTypes, tags, users } from "../../db/schema";
 import { env } from "../../env";
 import { err, ok, type Result } from "../../shared/result";
+import { isCapExempt } from "./exempt";
 
 /**
  * The vocabulary half of NFR-7.3's per-account caps: a maximum number of tag
@@ -31,19 +32,6 @@ import { err, ok, type Result } from "../../shared/result";
  * cannot usefully win. Recorded in HARDENING.md so it stays a known bound
  * rather than an assumption.
  */
-
-/**
- * Whether this account is exempt (NFR-7.3's "the author's own account can be
- * exempted"). Compared case-insensitively on both sides: `users.email` is
- * `citext`, so the stored address keeps whatever case it was typed in, and an
- * operator writing `Udit@Example.com` in the env file means the same account.
- */
-function isExempt(email: string): boolean {
-  const normalised = email.trim().toLowerCase();
-  return env.CAP_EXEMPT_EMAILS.some(
-    (exempt) => exempt.toLowerCase() === normalised,
-  );
-}
 
 /**
  * The account's email and how many tag types it holds, in one statement.
@@ -102,7 +90,7 @@ export async function checkTagTypeCap(
   userId: string,
 ): Promise<Result<void, "type_cap_reached">> {
   const usage = await tagTypeUsage(userId);
-  if (usage === null || isExempt(usage.email)) {
+  if (usage === null || isCapExempt(usage.email)) {
     return ok(undefined);
   }
   return usage.used >= env.MAX_TAG_TYPES_PER_ACCOUNT
@@ -115,7 +103,7 @@ export async function checkTagCap(
   userId: string,
 ): Promise<Result<void, "tag_cap_reached">> {
   const usage = await tagUsage(userId);
-  if (usage === null || isExempt(usage.email)) {
+  if (usage === null || isCapExempt(usage.email)) {
     return ok(undefined);
   }
   return usage.used >= env.MAX_TAGS_PER_ACCOUNT
