@@ -68,9 +68,42 @@ export function WardrobeScreen({
         </Link>
         <SortSheet />
       </FilterSheet>
+      {/*
+        **The two keys are load-bearing, and not for the usual reason.**
+        Neither of these is in a list, so by the ordinary rule neither needs a
+        key. They need one because of *where they cross*: this is a server
+        component handing an element whose type is a **client** component to
+        another client component as a prop. React serializes those two as
+        client references rather than rendering them here, and the dev build
+        then validates them as it would an unkeyed array — so it logs "Each
+        child in a list should have a unique key", naming `<ViewSwitch>`.
+
+        Established by bisection against the running app rather than by
+        reading, because the message points at the wrong place and the first
+        two readings of it were wrong:
+
+        - both props replaced by a plain `<p>` — silent;
+        - `categories` replaced by `<EmptyWardrobe />`, a *server* component —
+          silent;
+        - `categories` replaced by `<ItemGrid />`, a *client* component —
+          warns, even when `ItemGrid` is cut down to `return <div/>`.
+
+        That last step is the one that matters: the content is irrelevant, so
+        no amount of looking for a missing key inside `ItemGrid` or
+        `CategoryBands` would ever have found it. Every `.map` in both already
+        carries one.
+
+        It is development-only and changes nothing in production — but Next
+        raises its error badge in the bottom-left corner for it, which is
+        exactly where the bottom navigation's first tab sits, so on a phone
+        the app looked broken in the view it is designed for. That is the same
+        symptom `devIndicators: false` was added to `next.config.ts` to
+        prevent, and that option does not prevent it: it suppresses the build
+        indicator, not the error badge.
+      */}
       <ViewSwitch
-        categories={<CategoryBands vocabulary={vocabulary} />}
-        everything={<ItemGrid vocabulary={vocabulary} />}
+        categories={<CategoryBands key="categories" vocabulary={vocabulary} />}
+        everything={<ItemGrid key="everything" vocabulary={vocabulary} />}
       />
     </main>
   );
