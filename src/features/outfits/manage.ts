@@ -399,6 +399,19 @@ export async function getOutfit(input: {
       and(
         eq(tagTypes.id, tags.tagTypeId),
         eq(tagTypes.userId, input.userId),
+        // **The same two rules `listOutfitTags` applies**, and they belong
+        // here for the reason two spellings of a scope always do: this read
+        // draws the outfit's chips and that one draws the sheet that edits
+        // them, so without these the hero could show a chip from a dimension
+        // the user has hidden, beside a sheet that correctly refuses to.
+        //
+        // Not a theoretical state. Plan 2 Task 2 deliberately does *not* cull
+        // existing pairs when a type is hidden or flipped to items-only, so
+        // every outfit tagged before such a change keeps the row — the row is
+        // real, and FR-5.4 is about which surfaces show it. Found at plan 4
+        // Task 3 (H52), which could not fix it from where it was standing.
+        eq(tagTypes.hidden, false),
+        eq(tagTypes.appliesToOutfits, true),
       ),
     )
     .where(eq(outfitTags.outfitId, input.outfitId))

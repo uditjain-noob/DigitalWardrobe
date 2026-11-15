@@ -92,6 +92,23 @@ async function insertTag(userId: string, name: string): Promise<string> {
   return row.id;
 }
 
+/** A tag in a named built-in dimension, for the rules that dimension carries. */
+async function insertTagIn(
+  userId: string,
+  typeName: string,
+  name: string,
+): Promise<string> {
+  const [type] = await db
+    .select({ id: tagTypes.id })
+    .from(tagTypes)
+    .where(and(eq(tagTypes.userId, userId), eq(tagTypes.name, typeName)));
+  const [row] = await db
+    .insert(tags)
+    .values({ userId, tagTypeId: type.id, name })
+    .returning({ id: tags.id });
+  return row.id;
+}
+
 /** The membership rows of one outfit, in stored order. */
 async function membership(
   outfitId: string,
@@ -369,6 +386,50 @@ describe("outfit creation, renaming, reading and deletion", () => {
       "voyage",
     ]);
     expect(read.ok && read.value.tags[0].typeName).toBe("Style");
+  });
+
+  /**
+   * **The two reads of an outfit's tags must agree** (H52).
+   *
+   * `listOutfitTags` (plan 4 Task 3) applies `hidden` and
+   * `applies_to_outfits`; this one did not, so the outfit hero could render a
+   * chip from a dimension the user has hidden, beside a tagging sheet that
+   * correctly refuses to show it. Reachable without anything unusual: plan 2
+   * Task 2 deliberately does **not** cull existing pairs when a type is
+   * hidden or flipped, so every outfit tagged before that change keeps the
+   * chip. FR-5.4 hides a dimension from the vocabulary surfaces, and an
+   * outfit's own chips are one of those surfaces.
+   */
+  it("getOutfit omits tags whose dimension is hidden or not for outfits", async () => {
+    const [a, b] = await insertItems(userId, 2);
+    const created = await createOutfit({ userId, itemIds: [a, b] });
+    const outfitId = created.ok ? created.value.outfitId : "";
+
+    // Three tags in three dimensions, so the two exclusions are tested
+    // separately and a visible one proves the read still returns anything at
+    // all — an assertion of `[]` would pass for a query that is simply broken.
+    const visible = await insertTag(userId, "voyage");
+    const hiddenTag = await insertTagIn(userId, "Colour", "oxblood");
+    const itemsOnly = await insertTagIn(userId, "Category", "coat");
+    await db.insert(outfitTags).values([
+      { outfitId, tagId: visible },
+      { outfitId, tagId: hiddenTag },
+      { outfitId, tagId: itemsOnly },
+    ]);
+
+    await db
+      .update(tagTypes)
+      .set({ hidden: true })
+      .where(and(eq(tagTypes.userId, userId), eq(tagTypes.name, "Colour")));
+    await db
+      .update(tagTypes)
+      .set({ appliesToOutfits: false })
+      .where(and(eq(tagTypes.userId, userId), eq(tagTypes.name, "Category")));
+
+    const read = await getOutfit({ userId, outfitId });
+    expect(read.ok && read.value.tags.map((tag) => tag.name)).toEqual([
+      "voyage",
+    ]);
   });
 
   it("refuses another user's outfit", async () => {
