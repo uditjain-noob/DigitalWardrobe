@@ -8,8 +8,10 @@ A mobile-first web app: a photographic record of everything you own to wear, so 
 answer questions about your own wardrobe when you are not standing in front of it. Personal
 project, one primary user, open signup.
 
-**Status: milestone 1 reached — the app works. Plan 2 in progress, subagent-driven.** The
-user photographs real clothes on a phone and sees them in the wardrobe. The app builds
+**Status: milestone 1 reached — the app works. Plan 2's backend is complete; its screens are
+next.** The user photographs real clothes on a phone and sees them in the wardrobe, and the
+filter engine answers any-of/all-of over their own vocabulary — but there is no filter *screen*
+yet, so that capability is reachable only from code. The app builds
 and the suite runs against a real Postgres and Garage. For how far along it is, read the
 ledger named below — not this file, which has already gone stale once.
 
@@ -51,15 +53,16 @@ built by any plan.
 
 | | |
 |---|---|
-| Executing | **plan 2 of 4**, `docs/superpowers/plans/2026-11-04-wardrobe-02-vocabulary-and-filtering.md` — Tasks 1, 2, 3, 8, 9 done; next is Task 4 (tagging a piece), then Task 6 (the filter query) |
+| Executing | **plan 2 of 4**, `docs/superpowers/plans/2026-11-04-wardrobe-02-vocabulary-and-filtering.md` — **its whole backend is done** (Tasks 1–9). Everything left is screens: 10 the filter sheet, 11 the four wardrobe states with category bands, 12 editing a piece, 13 the vocabulary screens, 14 search/sorting/archive |
 | Method | **subagent-driven** (`superpowers:subagent-driven-development`) — the user chose this |
 | Branch | `feat/plan-1-foundation`, branched from `design/wardrobe-phase-1` |
 | Ledger | `.superpowers/sdd/2026-11-03-wardrobe-01-foundation-and-capture/progress.md` — one continuous ledger, carried into plan 2 rather than restarted |
 | Plan order | **1 → 2 → 4 → 3**, at the user's direction. AI autofill (plan 3) is last: it is the most impressive part and the least useful until there is a wardrobe to autofill. **Consequence the user accepted knowingly:** Swatch Deck's defining device — a chip that is a field of the garment's own colour with the garment cut out of it — needs plan 3's background removal, so the look that chose the direction arrives last |
 | Next | see the ledger's last `Task <N>: complete` line — that is the truth, not this table |
 | Milestone | 1 reached (local). Milestone 2 is the Oracle box: deploy, caps, account deletion |
-| Parked | [HARDENING.md](HARDENING.md) — ~28 measured items, none blocking local use. H14, H15, H21, H22, H24 are closed |
-| Suite | 420 tests, 42 files. `npm test`; `TEST_SUFFIX=_b npm test` for a parallel run |
+| Parked | [HARDENING.md](HARDENING.md) — 27 open, 5 closed, each with the measurement that found it. None blocks local use |
+| Suite | **602 tests, 49 files.** `npm test`; `TEST_SUFFIX=_b npm test` for a parallel run |
+| Phone | `npm run use-lan-ip` rewrites `.env`'s two browser-facing URLs after a DHCP change, then restart. Both `APP_URL` and `S3_ENDPOINT` end up in URLs **the browser** fetches, so neither may say `localhost` or a stale address |
 | Running it | `npm run dev:all` — the app **and** the photo worker; with only the web process up, every upload sits on "Processing" forever |
 
 **After a compaction, trust the ledger and `git log` over your own recollection.** A task with

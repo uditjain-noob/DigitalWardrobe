@@ -15,13 +15,20 @@ Plus one thing that follows: combinations that worked are worth keeping, so you 
 them instead of re-deriving them.
 
 > **Status: it works.** You can sign up, photograph clothes from a phone, and see them in
-> your wardrobe. Plan 1 is complete to its local milestone — accounts, the image pipeline, a
-> background worker, ownership-checked photo serving, four themes, the wardrobe grid, bulk
-> capture, and navigation. Plan 2 (tags and filtering) is under way. 420 tests against a real
-> Postgres and a real object store.
+> your wardrobe — with names it derives from your own tags rather than a date. Plan 1 is
+> complete to its local milestone: accounts, the image pipeline, a background worker,
+> ownership-checked photo serving, four themes, the grid, bulk capture, navigation. Plan 2's
+> whole engine is done too — tags, a vocabulary you define, and filtering that combines values
+> within a dimension as *any of* and across dimensions as *all of*, with search over names,
+> tag names and tag descriptions. **602 tests** against a real Postgres and a real object
+> store.
 >
-> Not yet: it runs on a laptop rather than a server, there are no per-account caps, and the
-> background removal that gives the design its name is in plan 3, which is scheduled last.
+> The gap worth naming: that filtering has **no screen yet**. The engine answers correctly and
+> is measured at 25 ms against a 300 ms budget on a full-size wardrobe, but the filter sheet
+> and the category bands are the next five tasks. Also not yet: it runs on a laptop rather
+> than a server, there are no per-account caps, and the background removal that gives the
+> design its name is in plan 3, which is scheduled last — a trade made deliberately, since
+> tags are more useful sooner than a prettier chip.
 
 ---
 
@@ -127,8 +134,18 @@ the app is the thing you wanted.
   identified the other's photographs as rubbish.
 - **Five defects appeared only on a phone** — every one invisible on `localhost`, which is the
   one origin every test and every local browse uses.
-- **Eight plan-specified tests could not fail**, or passed by coin toss. They are named in the
-  ledger.
+- **Fourteen tests could not fail**, or passed by coin toss, or did not test what they claimed.
+  Several were specified by the plans themselves. The shapes recur: an assertion comparing two
+  values that are equal by construction; rows tied on an ordering column where a uuid tiebreak
+  matched the expected order about half the time; a concurrency test whose two calls never
+  actually overlapped, because the connection pool was cold; a case-insensitivity test that
+  could not fail because the database's collation already ignored case; and a capitalisation
+  test using an emoji, where the transformation is a no-op on a lone surrogate. All are named
+  in the ledger.
+
+The habit that catches these is cheap and worth stating: **after writing an assertion, break
+the thing it guards and watch it go red.** Every weak test above survived its own suite and
+was found that way.
 
 If you are an AI agent working here, read [CLAUDE.md](CLAUDE.md) first — it carries the
 document precedence, the current execution state, and the handful of rules that are expensive
