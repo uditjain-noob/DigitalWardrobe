@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../../db";
-import { itemTags, tagTypes, tags } from "../../db/schema";
+import { itemTags, outfitTags, tagTypes, tags } from "../../db/schema";
 import { checkTagCap } from "../../lib/limits/vocab-caps";
 import { escapeLike } from "../../shared/like";
 import { err, ok, type Result } from "../../shared/result";
@@ -419,6 +419,16 @@ export type MergeTagsError = "not_found" | "same_tag" | "different_types";
  * links go with it by cascade. The piece that had both keeps the link it
  * already had, with the `source` it already had.
  *
+ * **`outfit_tags` is re-pointed by the same statement shape, and must be**
+ * (plan 4 Task 3). The vocabulary is one vocabulary (FR-9.5), so a merge is a
+ * merge wherever the absorbed tag sits; `outfit_tags.tag_id` cascades, which
+ * handles `deleteTag` correctly but is exactly wrong here — on its own it
+ * would *drop* every outfit's link to the absorbed tag instead of moving it,
+ * silently un-tagging outfits as the price of tidying the vocabulary. That is
+ * FR-5.12's promise broken on the outfit side, and it is invisible from the
+ * item side: plan 4's own plan text assumed the cascade was enough. Measured
+ * — the assertion failed before this statement existed.
+ *
  * `itemsAfter` is the count that proves it: the fixture's two sides hold 11
  * and 9 pieces overlapping on 5, so a merge that double-counted would say 20
  * and one that crashed would say nothing. 15 is the union.
@@ -476,6 +486,17 @@ export async function mergeTags(input: {
           from ${itemTags}
           where tag_id = ${input.absorbTagId}::uuid
           on conflict (item_id, tag_id) do nothing`,
+    );
+
+    // The same move on the outfit side. `source` is carried across for the
+    // same reason it is above: a merge is not a re-tagging, so a tag the user
+    // set stays user-set (FR-5.14, FR-6.6).
+    await tx.execute(
+      sql`insert into ${outfitTags} (outfit_id, tag_id, source)
+          select outfit_id, ${input.keepTagId}::uuid, source
+          from ${outfitTags}
+          where tag_id = ${input.absorbTagId}::uuid
+          on conflict (outfit_id, tag_id) do nothing`,
     );
 
     // The absorbed row goes, and its description with it: one of the two
