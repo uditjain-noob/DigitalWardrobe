@@ -1,0 +1,391 @@
+/*
+ * One piece — the detail screen, the editing screen, the tag picker and the
+ * photograph strip. UI design doc §2.3 (geometry), §2.4 (components) and the
+ * "A piece" group in §3.
+ *
+ * Every colour, radius and gutter is a token from `base.css` or the generated
+ * `tokens.css`, so these screens are right in all four palettes by
+ * construction rather than by inspection — the rule `filters.module.css` and
+ * `vocabulary.module.css` keep, asserted the same way, by reading this file
+ * and refusing any literal colour.
+ *
+ * A file of its own rather than an addition to `wardrobe.module.css`: that
+ * one is the grid and the bands, this one is a single piece and its forms,
+ * and the two are being worked on at the same time.
+ */
+
+.screen {
+  padding: var(--gutter-page);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-band);
+}
+
+.band {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.quiet {
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+.count {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.link {
+  font-size: var(--text-sm);
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* ── the tile's link (the wardrobe grid) ── */
+
+/*
+ * The whole tile is one link, so the tap target is the photograph and its
+ * name together rather than a word under it. `display: block` and the
+ * inherited colour are what keep it looking like the tile it replaced: an
+ * anchor's default underline and link colour across a 300x400 plate would be
+ * a visible change to a screen nobody asked to redesign.
+ */
+.tileLink {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+  touch-action: manipulation;
+}
+
+/* ── the piece ── */
+
+/*
+ * The primary photograph, on the theme's cutout ground. The same 3:4 slot the
+ * grid's plate uses (§2.3), scaled to the screen rather than the tile.
+ */
+.plate {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 3 / 4;
+  max-height: 60vh;
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+  background: var(--cut);
+}
+
+.photo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.pending {
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+/* ── a dimension and the tags in it ── */
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/*
+ * The dimension's name and its rule, in one line and one text node: "Colour ·
+ * several allowed". One node because a heading split across two spans has no
+ * element whose text reads the whole sentence — which is how a screen reader
+ * announces it, and how a test has to find it.
+ */
+.groupName {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/*
+ * A tag as it sits on a piece (§2.4: "value plus a remove affordance"). Drawn
+ * at the chip's 999px radius and small, like every other chip in the app; the
+ * 44x44 tap area belongs to the remove control inside it, via `HitArea`.
+ */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 4px 0 11px;
+  /*
+   * Longhand rather than the `border` shorthand, so that `border-style` is a
+   * declaration a test can read. Measured, not assumed (jsdom 31 /
+   * cssstyle): a shorthand containing a `var()` is stored unparsed, so
+   * `getComputedStyle(chip).borderStyle` comes back `""` for
+   * `border: 1px solid var(--line)` and the one assertion standing behind
+   * §2.4's dashed-means-machine-derived would be vacuous.
+   */
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--line);
+  border-radius: var(--radius-chip);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-xs);
+}
+
+/*
+ * **Dashed means machine-derived, solid means user-set** (§2.4, FR-5.14).
+ *
+ * A border *style* rather than a second colour, deliberately: the distinction
+ * has to survive a reader who cannot separate accent from line, which is the
+ * same reasoning NFR-8.1 applies to the vocabulary screen's switch track. The
+ * word "autofilled" is in the chip's accessible name as well, because a
+ * dash is not a thing a screen reader announces.
+ */
+.auto {
+  border-style: dashed;
+}
+
+.chipLabel {
+  white-space: nowrap;
+}
+
+/* The × inside a chip. Drawn small; `HitArea` supplies the 44x44 (NFR-8.2). */
+.remove {
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1;
+  padding: 0 3px;
+  cursor: pointer;
+}
+
+/*
+ * "+ Add", per dimension. A dimension with nothing in it is the case this
+ * exists for — it is how the user sees the dimension is there to be filled.
+ */
+.add {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-panel);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* ── forms, panels and the picker ── */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.label {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.input {
+  font: inherit;
+  font-size: var(--text-base);
+  color: var(--ink);
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  padding: 10px 11px;
+  min-height: 44px;
+  width: 100%;
+}
+
+.button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--gutter-grid);
+}
+
+.error {
+  font-size: var(--text-sm);
+  color: var(--ink);
+  padding: 9px 11px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+/*
+ * The picker, drawn as a panel in the flow rather than as a second
+ * full-height overlay. The one overlay in the app has no focus management yet
+ * (HARDENING H33), and adding a second copy of that gap — on the screen where
+ * the user is typing — would double it.
+ */
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter-grid);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+
+/*
+ * One candidate: its name, what the user said it means, and how many pieces
+ * already carry it. The description and the count are the whole point of the
+ * screen (FR-5.11) — a plain filtered list is how a vocabulary fragments into
+ * linen, Linen and linen-ish — so the row is tall enough to carry all three
+ * and the 44px guarantee is its own height.
+ */
+.option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--ground);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* Creation sits last and is marked, so inventing is deliberate (FR-5.10). */
+.optionNew {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+.optionName {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.optionDescription {
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+.optionMeta {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── the photographs ── */
+
+.strip {
+  display: flex;
+  gap: var(--gutter-grid);
+  overflow-x: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/*
+ * §2.3's horizontal fan: 74x96. The strip scrolls rather than wrapping, so a
+ * piece with nine photographs does not push the tags off the screen.
+ */
+.frame {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 74px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--cut);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.frameOn {
+  border-color: var(--accent);
+}
+
+.frameImage {
+  width: 74px;
+  height: 96px;
+  object-fit: contain;
+}
+
+.frameLabel {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  min-height: 22px;
+  display: grid;
+  place-items: center;
+}

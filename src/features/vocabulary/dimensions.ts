@@ -90,6 +90,52 @@ export function qualifierDimension(types: TagType[]): TagType | undefined {
 }
 
 /**
+ * **Where a tag invented mid-tagging lands** — General in the shipped
+ * vocabulary (FR-5.2, FR-5.10).
+ *
+ * FR-5.10 is the requirement this answers: "an inline tag with no type chosen
+ * lands in **General**, and can be given a type and a description later.
+ * Speed of capture never requires a decision about taxonomy." So the tag
+ * picker's create row needs *a* destination, decided without asking.
+ *
+ * **This one is matched by name, and the two above are deliberately not.**
+ * The argument at the top of this file — a built-in is seed data, nothing may
+ * branch on its name — is about what happens when the user exercises their
+ * right to rename. Weigh the two cases:
+ *
+ * | | if the user renames it |
+ * |---|---|
+ * | the kind dimension | every unnamed piece in the wardrobe silently reverts to "Piece added 3 November 2026" — FR-2.5 broken by a rename, invisibly |
+ * | the landing dimension | the next inline tag lands in a different free-form dimension, which the create row **names on screen before it is used** and which `updateTag` moves in one statement across the whole wardrobe (FR-5.12) |
+ *
+ * The first is a silent breakage of a requirement; the second is a visible,
+ * one-tap-to-correct default. And unlike the kind and the qualifier, the
+ * landing dimension **cannot** be identified from the declarations: in the
+ * shipped vocabulary Style and General carry byte-identical rules (several
+ * values, items and outfits, suggest but not invent), so no predicate over
+ * `TagTypeRules` can separate them. Position cannot do it either — a
+ * dimension the user creates later takes a higher `position` than General and
+ * would silently steal the landing place.
+ *
+ * The honest fix is a declared landing flag on the type, or a per-account
+ * setting; both are schema, and this task is not the one to add a column.
+ * Recorded for HARDENING rather than guessed at.
+ *
+ * The fallback is the **last** usable dimension in display order, for an
+ * account that has renamed or hidden General: the newest dimension is the
+ * likeliest free-form one, and the create row says which it is either way.
+ * `undefined` only for an account with no items-applicable dimension visible
+ * at all, where there is nowhere to put a tag and the create row says so.
+ */
+export function landingDimension(types: TagType[]): TagType | undefined {
+  const usableTypes = types.filter(usable);
+  return (
+    usableTypes.find((type) => type.name.toLowerCase() === "general") ??
+    usableTypes[usableTypes.length - 1]
+  );
+}
+
+/**
  * The same two picks as a scalar subquery, returning the type's id or null.
  *
  * **Scoped on the caller's own `userId` as a parameter, never on the outer

@@ -108,30 +108,15 @@ export type ItemsPage = {
 /**
  * The placeholder name an unnamed item is shown under (FR-2.5).
  *
- * The common case, not the edge case: `createItemFromPhoto` writes no name,
- * so every item is unnamed until the user types one. FR-2.5's real derivation
- * is "Beige overshirt" — Colour plus Category — and neither tag existed until
- * plan 2 Task 5, which added `derivedName` in front of this and kept this
- * shape as its **last resort, for a piece carrying no tags at all**. The
- * prefix is therefore load-bearing across plans: plan 2's own later tasks
- * assert `/^Piece added/`.
- *
- * Formatted in UTC so the string is the same wherever it is rendered, and
- * so a test can assert it. The cost is that an upload just after midnight in
- * a positive offset reads as the previous day; plan 2's derivation is what
- * removes that, and it is not worth a timezone preference on the account to
- * fix a placeholder.
+ * **Defined in `./name` since plan 2 Task 12 and re-exported here**, so that
+ * every existing `import { placeholderName } from "./list"` still resolves
+ * and there is still exactly one definition. The move is not cosmetic: the
+ * editing screen's name field is a client component that re-derives the name
+ * as the user tags, and this file imports the Drizzle schema — so the strings
+ * had to live somewhere a browser bundle can reach. `./name` is that
+ * somewhere, the same split `filter-params.ts` makes for the filter set.
  */
-const PLACEHOLDER_DATE = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-  timeZone: "UTC",
-});
-
-export function placeholderName(createdAt: Date): string {
-  return `Piece added ${PLACEHOLDER_DATE.format(createdAt)}`;
-}
+export { placeholderName } from "./name";
 
 /**
  * The columns an `ItemSummary` is built from, and the function that builds

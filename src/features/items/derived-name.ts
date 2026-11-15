@@ -5,7 +5,6 @@ import {
   kindDimensionId,
   qualifierDimensionId,
 } from "../vocabulary/dimensions";
-import { placeholderName } from "./list";
 
 /**
  * **FR-2.5 — "a name derived from its Category and Colour tags where present
@@ -117,67 +116,20 @@ export function derivedNameColumns(userId: string): {
 }
 
 /**
- * The first character in upper case, and **nothing else touched** — "Beige
- * overshirt", not "Beige Overshirt".
+ * **The strings themselves live in `./name`, and are re-exported here.**
  *
- * `Array.from` rather than `phrase[0]`, because indexing a string addresses a
- * UTF-16 code unit rather than a character: for anything outside the BMP that
- * upper-cases a lone surrogate, which is a no-op, and the capital silently
- * does not happen. (It does not corrupt the string — `slice(0, 1)` and
- * `slice(1)` rejoin — which is why the test for it uses a Deseret letter,
- * something with an upper case, rather than an emoji.)
+ * `derivedName` and `placeholderName` were defined in this file and in
+ * `list.ts` until plan 2 Task 12, which needed them in a *client* component —
+ * the editing screen's name field shows the derived name as its placeholder
+ * and re-derives it the moment a tag changes. Both of those files import the
+ * Drizzle schema, so importing either from a browser bundle would pull `db`,
+ * `pg` and every table definition in with it (the same trap
+ * `filter-params.ts` documents one level down).
+ *
+ * So the pure half moved and this half stayed. Nothing else changed: there is
+ * still one definition of each, every existing import still resolves, and the
+ * two spellings of the kind/qualifier rule are still the pair
+ * `tests/features/items/derived-name.test.ts` holds to the same id.
  */
-function capitaliseFirst(phrase: string): string {
-  const [first, ...rest] = Array.from(phrase);
-  return first === undefined ? phrase : first.toUpperCase() + rest.join("");
-}
-
-/** A blank tag is not a tag — see `altTextFor`, which says the same. */
-function present(value: string | null | undefined): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-export type DerivedNameInput = {
-  /** The kind dimension's value — Category in the shipped vocabulary. */
-  category?: string | null;
-  /**
-   * The qualifier dimension's values — Colour. An array because a
-   * several-value dimension is one, and because plan 3's review screen holds
-   * the whole list; the projection supplies the one the SQL above chose.
-   */
-  colours?: readonly (string | null)[] | null;
-  /** The last resort, for a piece carrying neither. */
-  createdAt: Date;
-};
-
-/**
- * What a piece with no name of its own is called (FR-2.5).
- *
- * "Beige overshirt"; "Overshirt" with no colour; "Beige" with no category,
- * because a colour is still something the user owns and a date is not; and
- * `placeholderName`'s date for a piece carrying neither — plan 1's string,
- * unchanged, because plan 2's later tasks assert its prefix and a piece with
- * no tags has nothing else to be called.
- *
- * The words are **lowercased before the first is capitalised**, so a
- * vocabulary typed as "Beige"/"Overshirt" reads the same as one typed in
- * lower case. That is the rule `altTextFor` already applies to the same two
- * tags, and the two have to agree: they are read one after the other, as a
- * tile's label and its photograph's alternative text.
- */
-export function derivedName(input: DerivedNameInput): string {
-  const category = present(input.category);
-  // The first *present* colour, so a blank value cannot shadow a real one.
-  const colour =
-    (input.colours ?? []).map(present).find((value) => value !== null) ?? null;
-
-  const words = [colour, category]
-    .filter((word): word is string => word !== null)
-    .map((word) => word.toLowerCase());
-
-  return words.length === 0
-    ? placeholderName(input.createdAt)
-    : capitaliseFirst(words.join(" "));
-}
+export { derivedName, placeholderName } from "./name";
+export type { DerivedNameInput } from "./name";

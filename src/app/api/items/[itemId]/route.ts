@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { renameItem } from "../../../../features/items/detail";
 import {
   archiveItem,
   deleteItem,
@@ -13,8 +14,8 @@ export const runtime = "nodejs";
 const CACHE_CONTROL = "private, max-age=0, must-revalidate";
 
 /**
- * One piece: archive it, restore it (FR-8.2, FR-8.3), or delete it for good
- * (FR-8.4).
+ * One piece: rename it (FR-2.5, FR-8.1), archive it, restore it (FR-8.2,
+ * FR-8.3), or delete it for good (FR-8.4).
  *
  * Both handlers name a row in their URL, so every refusal that could confirm
  * an id is the same empty 404 (NFR-4.3) — a piece that is not yours and an id
@@ -36,16 +37,35 @@ export async function PATCH(
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  // `archived` is the only property this route accepts, and it must be a
-  // boolean. A PATCH is the obvious place for Task 12's `name`, and a body
-  // shape that ignores what it does not understand is how a request that did
-  // nothing reports success — the same refusal as the photograph PATCH.
+  /*
+   * Two properties, and **exactly one per request**: `archived` (FR-8.2,
+   * FR-8.3) and, since plan 2 Task 12, `name` (FR-2.5, FR-8.1). A body shape
+   * that ignores what it does not understand is how a request that did
+   * nothing reports success, so anything else is a 400 — the same refusal as
+   * the photograph PATCH.
+   *
+   * One per request rather than both, because both would be two writes with
+   * no transaction around them: a rename that landed and an archive that did
+   * not would report one status for two outcomes, which is HARDENING H36's
+   * shape and not worth repeating for a combination no screen sends.
+   *
+   * `name: null` is the deliberate "take its name away", which restores
+   * FR-2.5's derived name; `renameItem` treats a blank string the same way,
+   * because a name made only of whitespace is indistinguishable from no name
+   * on every screen that draws it.
+   */
   const body: unknown = await request.json().catch(() => null);
-  const archived =
+  const fields =
     typeof body === "object" && body !== null
-      ? (body as { archived?: unknown }).archived
+      ? (body as { archived?: unknown; name?: unknown })
+      : {};
+  const { archived } = fields;
+  const name =
+    typeof fields.name === "string" || fields.name === null
+      ? fields.name
       : undefined;
-  if (typeof archived !== "boolean") {
+
+  if (typeof archived !== "boolean" && name === undefined) {
     return NextResponse.json(
       {
         error: "unsupported_change",
@@ -54,11 +74,24 @@ export async function PATCH(
       { status: 400 },
     );
   }
+  if (typeof archived === "boolean" && name !== undefined) {
+    return NextResponse.json(
+      {
+        error: "unsupported_change",
+        message:
+          "That request asked for two changes at once. Send the name and the archive separately.",
+      },
+      { status: 400 },
+    );
+  }
 
   const { itemId } = await context.params;
-  const result = archived
-    ? await archiveItem({ userId: user.id, itemId })
-    : await restoreItem({ userId: user.id, itemId });
+  const result =
+    name !== undefined
+      ? await renameItem({ userId: user.id, itemId, name })
+      : archived === true
+        ? await archiveItem({ userId: user.id, itemId })
+        : await restoreItem({ userId: user.id, itemId });
 
   if (!result.ok) {
     if (result.error === "item_cap_reached") {
