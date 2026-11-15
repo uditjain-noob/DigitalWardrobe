@@ -1,13 +1,10 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
-import { CategoryBands } from "../../../components/CategoryBands";
-import { FilterSheet } from "../../../components/FilterSheet";
-import { ItemGrid } from "../../../components/ItemGrid";
-import { ViewSwitch } from "../../../components/ViewSwitch";
-import styles from "../../../components/wardrobe.module.css";
 import { filterVocabulary } from "../../../features/vocabulary/filter-vocabulary";
 import { getCurrentUser } from "../../../lib/auth/cookies";
+
+import { WardrobeScreen } from "./screen";
 
 /** `pg` is native, and `getCurrentUser` reaches the database (CLAUDE.md). */
 export const runtime = "nodejs";
@@ -54,20 +51,7 @@ export default async function WardrobePage() {
 
   const vocabulary = await filterVocabulary(user.id);
 
-  return (
-    <main className={styles.screen}>
-      <h1>My wardrobe</h1>
-      {/*
-        The filter button and the active-filter row sit above the switch and
-        belong to every wardrobe state (§2.4), which is why they are outside
-        it: a filter set survives the switch, and a control that moved with
-        the view would read as though it did not.
-      */}
-      <FilterSheet vocabulary={vocabulary} />
-      <ViewSwitch
-        categories={<CategoryBands vocabulary={vocabulary} />}
-        everything={<ItemGrid vocabulary={vocabulary} />}
-      />
-    </main>
-  );
+  // The markup is `./screen.tsx`, which is what makes the screen's own
+  // reachability testable without a session and a database behind it.
+  return <WardrobeScreen vocabulary={vocabulary} />;
 }

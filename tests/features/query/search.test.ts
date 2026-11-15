@@ -303,8 +303,17 @@ describe("searchItems — FR-7.8's three sources, and which one matched", () => 
   it("matches a tag description and says which tag", async () => {
     // `cottonKurta` carries no linen tag at all; `breathable`'s own
     // description is the only place the word appears for it.
+    //
+    // The sentence travels with the answer as well as the tag's name, added
+    // by Task 14 for the screen that draws it: this row's piece contains
+    // nothing of the term, so naming the tag says where to look rather than
+    // why it is here (`MatchedOn`).
     const hit = await hitFor(w, "linen", "cottonKurta");
-    expect(hit.matchedOn).toEqual({ field: "description", tagName: "breathable" });
+    expect(hit.matchedOn).toEqual({
+      field: "description",
+      tagName: "breathable",
+      description: DESCRIPTIONS.breathable,
+    });
   });
 
   it("prefers a name match over a tag match for the same piece", async () => {

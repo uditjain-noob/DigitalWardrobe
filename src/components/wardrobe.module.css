@@ -11,6 +11,55 @@
   gap: 11px;
 }
 
+/*
+ * The title, with the archive beside it. The archive is a second view of the
+ * same collection rather than a control over this one, so it hangs off the
+ * heading instead of joining the bar below — which would then be four
+ * controls wide on a 375px phone.
+ */
+.head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 9px;
+}
+
+.headLink {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  text-decoration: underline;
+  white-space: nowrap;
+  /* NFR-8.2: drawn small, still tappable. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+/*
+ * A link that sits in the filter bar as a peer of the filter and sort
+ * buttons, so the three read as one row of controls (§2.4). Same box as
+ * `filters.module.css`'s `.filterButton`; it is a different stylesheet
+ * because the bar's passengers belong to the screen that mounts them.
+ */
+.barLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.barLink:hover {
+  text-decoration: none;
+}
+
 .count {
   font-size: var(--text-xs);
   color: var(--dim);

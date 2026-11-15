@@ -359,15 +359,23 @@ describe("the four filtering routes", () => {
     expect(hits).toHaveLength(3);
 
     // A description-only match, which is the one that reads as a bug unless
-    // the route says which tag put the row there.
+    // the route says which tag put the row there — and, since Task 14 built
+    // the screen that draws it, which sentence of the user's own did
+    // (`MatchedOn`): the piece contains nothing of the term, so the tag's
+    // name alone says where to look rather than why it is here.
     const summery = (await call("search", "?q=high+summer", {
       sessionToken: f.token,
     })).body as { hits: SearchHit[] };
+    const matchedDescription = {
+      field: "description",
+      tagName: "linen",
+      description: "cool in high summer",
+    };
     expect(
       summery.hits.map((hit) => [hit.displayName, hit.matchedOn]),
     ).toEqual([
-      ["Linen trousers", { field: "description", tagName: "linen" }],
-      ["Linen shirt", { field: "description", tagName: "linen" }],
+      ["Linen trousers", matchedDescription],
+      ["Linen shirt", matchedDescription],
     ]);
   });
 

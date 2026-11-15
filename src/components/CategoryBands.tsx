@@ -13,8 +13,10 @@ import {
 import type { ItemSummary } from "../features/items/list";
 import type { Band } from "../features/query/bands";
 import {
+  activeBandOrder,
   countFilterParams,
   filterQueryOf,
+  orderBands,
   type FilterVocabulary,
 } from "../features/query/filter-params";
 import { altTextFor } from "../lib/alt-text";
@@ -46,6 +48,17 @@ import styles from "./wardrobe.module.css";
  * filters on a band is *filtered* out; with no filters it is empty, and
  * "nothing matches" would be a strange way to say "you have not photographed
  * any shoes".
+ *
+ * ## The order the bands are in is the URL's
+ *
+ * §6's "Category band ordering" — *"eight bands in a fixed order is a layout
+ * call the user is better placed to make"* — reached from the Sorting sheet
+ * and applied here, client-side. That is honest rather than lazy: the deck
+ * holds *every* band (`listBands` is unpaginated) and each one carries its
+ * own `count`, so re-ordering them by size is exact and costs no request.
+ * `BAND_ORDER_PARAM` is deliberately outside `filterQueryOf` for the same
+ * reason `view` is — it changes the order bands are drawn in, not which
+ * pieces are in them, so flipping it must not restart the deck.
  *
  * ## No bands at all defers to the flat grid
  *
@@ -256,13 +269,14 @@ export function CategoryBands({ vocabulary }: CategoryBandsProps) {
   // link whose every id was dropped filtered nothing at all.
   const filtered = countFilterParams(params) - payload.dropped.length > 0;
   const sentence = droppedSentence(payload.droppedNames, filtered);
+  const bands = orderBands(payload.bands, activeBandOrder(params));
 
   return (
     <div className={styles.deck}>
       {/* A failure after a deck is already drawn keeps the deck: throwing it
           away over a dropped connection loses the user's place. */}
       {state === "error" ? <LoadFailed onRetry={retry} /> : null}
-      {payload.bands.map((band) => (
+      {bands.map((band) => (
         <section className={styles.band} key={band.tagId}>
           {/*
             The header is the whole affordance — name, matching count and

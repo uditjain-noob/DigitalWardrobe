@@ -51,6 +51,25 @@ export const SEARCH_PARAM = "q";
  */
 export const VIEW_PARAM = "view";
 const EVERYTHING = "all";
+/**
+ * Which order the **band deck** is in — UI design §6's "Category band
+ * ordering" ("eight bands in a fixed order is a layout call the user is
+ * better placed to make").
+ *
+ * A second parameter rather than another value of `sort`, for two reasons
+ * that both bite: the two orderings are independent decisions the Sorting
+ * screen offers side by side, and `sort` is read by the *server* out of
+ * `filterQueryOf` while this one is never sent anywhere. Folding them
+ * together would mean either a band order the server has to ignore or a
+ * piece sort that re-orders the deck.
+ *
+ * **Deliberately not part of `filterQueryOf`**, for the reason `view` is not:
+ * it changes the order bands are drawn in, not which pieces are in them, so
+ * flipping it must not restart the grid's list or re-issue a count. The deck
+ * already holds every band it has — `listBands` is unpaginated and carries
+ * each band's own count — so the re-order is exact without a second request.
+ */
+export const BAND_ORDER_PARAM = "bands";
 
 /**
  * The read half of `URLSearchParams`, which is all anything here needs — and
@@ -373,10 +392,38 @@ const SORT_LABELS: Record<Sort, string> = {
  * a runtime value in `./filters` and cannot be pulled into a client bundle.
  * The two must agree; this is the only place that copy exists.
  */
+const FALLBACK_SORT: Sort = "newest";
+
 export function sortLabel(raw: string | null | undefined): string {
   return raw !== null && raw !== undefined && raw in SORT_LABELS
     ? SORT_LABELS[raw as Sort]
-    : SORT_LABELS.newest;
+    : SORT_LABELS[FALLBACK_SORT];
+}
+
+/**
+ * **One parameter set or dropped, everything else carried through** — the
+ * shape every single-value control on these screens needs (the view switch,
+ * the piece sort, the band order).
+ *
+ * `null` *removes* the parameter, which is how a default leaves no trace in a
+ * link: a URL should not carry `sort=newest` or `view=categories` to mean "as
+ * it comes". And the catch-all is the same one `rebuild` makes above, for the
+ * same reason — a builder that enumerated the parameters it knows about is
+ * how a sort comes to clear the filter set (`08ae168` fixed the converse,
+ * where a filter change dropped the sort).
+ */
+function withOneParam(
+  params: FilterParams,
+  key: string,
+  value: string | null,
+): URLSearchParams {
+  const next = new URLSearchParams();
+  for (const [existing, carried] of params.entries()) {
+    if (existing === key) continue;
+    next.append(existing, carried);
+  }
+  if (value !== null) next.set(key, value);
+  return next;
 }
 
 /** Whether the URL is asking for the flat grid rather than the band deck. */
@@ -393,11 +440,118 @@ export function withView(
   params: FilterParams,
   everything: boolean,
 ): URLSearchParams {
-  const next = new URLSearchParams();
-  for (const [key, value] of params.entries()) {
-    if (key === VIEW_PARAM) continue;
-    next.append(key, value);
-  }
-  if (everything) next.set(VIEW_PARAM, EVERYTHING);
-  return next;
+  return withOneParam(params, VIEW_PARAM, everything ? EVERYTHING : null);
+}
+
+/**
+ * One ordering the Sorting screen offers, as a control needs it: the value
+ * that goes in the URL and the words on screen.
+ */
+export type OrderChoice = {
+  value: string;
+  label: string;
+};
+
+/**
+ * **The four piece orderings** (FR-7.9), from the same declaration the count
+ * line reads.
+ *
+ * Derived from `SORT_LABELS` rather than listed again, so a fifth sort added
+ * to `Sort` appears on the sheet and in the count line together — the
+ * alternative is a sort the server honours and no control offers, which is
+ * indistinguishable from a broken sheet.
+ */
+export function sortChoices(): OrderChoice[] {
+  return Object.entries(SORT_LABELS).map(([value, label]) => ({
+    value,
+    label,
+  }));
+}
+
+/**
+ * The sort the screen is **actually in**, with the same fallback
+ * `parseFilters` applies: an unrecognised or missing `sort` is `newest`,
+ * because the wardrobe is all there in a different order.
+ *
+ * It is this rather than `params.get(SORT_PARAM)` that a control marks, so
+ * the mark is on the order the server used rather than on nothing at all.
+ */
+export function activeSort(params: FilterParams): string {
+  const raw = params.get(SORT_PARAM);
+  return raw !== null && raw in SORT_LABELS ? raw : FALLBACK_SORT;
+}
+
+/** This ordering, every filter and the view kept. */
+export function withSort(
+  params: FilterParams,
+  sort: string,
+): URLSearchParams {
+  return withOneParam(
+    params,
+    SORT_PARAM,
+    sort === FALLBACK_SORT ? null : sort,
+  );
+}
+
+/**
+ * The two band orders, and the labels the sheet shows.
+ *
+ * `vocabulary` is the user's own order — `listBands` returns the bands by
+ * `tags.position`, which is the order the Your-tags screen lets them set — so
+ * it is the default and says so in those terms rather than as "default".
+ */
+const BAND_ORDER_LABELS = {
+  vocabulary: "my own order",
+  count_desc: "most pieces first",
+} as const;
+
+export type BandOrder = keyof typeof BAND_ORDER_LABELS;
+
+const FALLBACK_BAND_ORDER: BandOrder = "vocabulary";
+
+export function bandOrderChoices(): OrderChoice[] {
+  return Object.entries(BAND_ORDER_LABELS).map(([value, label]) => ({
+    value,
+    label,
+  }));
+}
+
+export function activeBandOrder(params: FilterParams): BandOrder {
+  const raw = params.get(BAND_ORDER_PARAM);
+  return raw !== null && raw in BAND_ORDER_LABELS
+    ? (raw as BandOrder)
+    : FALLBACK_BAND_ORDER;
+}
+
+/** This band order, everything else kept. */
+export function withBandOrder(
+  params: FilterParams,
+  order: string,
+): URLSearchParams {
+  return withOneParam(
+    params,
+    BAND_ORDER_PARAM,
+    order === FALLBACK_BAND_ORDER ? null : order,
+  );
+}
+
+/**
+ * The bands in the order the URL asks for.
+ *
+ * Here rather than in `bands.ts` because it is the *same decision* as the
+ * label beside it — a sheet that says "most pieces first" over a deck sorted
+ * some other way is a screen caught lying — and because it needs no database:
+ * the deck holds every band, each carrying its own `count`, so this re-order
+ * is exact and costs no request.
+ *
+ * `count` descending, then the vocabulary's own order as the tiebreak, which
+ * `Array.prototype.sort`'s stability gives for free. Without that second key
+ * two bands of equal size would swap places between renders.
+ */
+export function orderBands<T extends { count: number }>(
+  bands: readonly T[],
+  order: BandOrder,
+): T[] {
+  if (order !== "count_desc") return [...bands];
+  return [...bands].sort((left, right) => right.count - left.count);
 }

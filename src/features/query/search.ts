@@ -38,11 +38,22 @@ import {
  * The tag's name travels with the two tag-sourced cases because the screen
  * needs it to render the reason; a name match has nothing to add, so it
  * carries nothing rather than carrying a `null` the caller must branch on.
+ *
+ * **The description case carries the sentence as well as the tag's name**,
+ * added by plan 2 Task 14 when the screen that draws it was built. The design
+ * asks the row to *show the description that matched* — §6: "a description
+ * match otherwise looks like a bug" — and the tag's name alone does not do
+ * that: the user is looking at a piece whose name, tags and photograph
+ * contain nothing of what they typed, and "description of breathable" names
+ * where to go rather than answering why. The column is already read by the
+ * branch that matched, so this costs one more projected value and no extra
+ * statement. It is on this variant only, because it is the only one for which
+ * a description is the reason.
  */
 export type MatchedOn =
   | { field: "name" }
   | { field: "tag"; tagName: string }
-  | { field: "description"; tagName: string };
+  | { field: "description"; tagName: string; description: string };
 
 /** One row of the search screen: the same tile as the grid, plus the reason. */
 export type SearchHit = ItemSummary & { matchedOn: MatchedOn };
@@ -80,6 +91,7 @@ type SearchRow = {
   colour: string | null;
   priority: number;
   tag_name: string | null;
+  tag_description: string | null;
 };
 
 export type SearchItemsInput = {
@@ -159,6 +171,7 @@ export async function searchItems(
       ${items.id} as item_id,
       ${sql.raw(String(PRIORITY.name))} as priority,
       null::text as tag_name,
+      null::text as tag_description,
       null::uuid as tag_id
     from ${items}
     where ${items.userId} = ${userId}::uuid
@@ -171,6 +184,10 @@ export async function searchItems(
       ${itemTags.itemId} as item_id,
       ${sql.raw(String(PRIORITY.tag))} as priority,
       ${tags.name} as tag_name,
+      -- Not the description: this row matched on the tag's *name*, and
+      -- carrying a description that had nothing to do with it is how a
+      -- screen comes to show the wrong reason.
+      null::text as tag_description,
       ${tags.id} as tag_id
     from ${itemTags}
     join ${tags}
@@ -187,6 +204,7 @@ export async function searchItems(
       ${itemTags.itemId} as item_id,
       ${sql.raw(String(PRIORITY.description))} as priority,
       ${tags.name} as tag_name,
+      ${tags.description} as tag_description,
       ${tags.id} as tag_id
     from ${itemTags}
     join ${tags}
@@ -206,7 +224,7 @@ export async function searchItems(
       -- carrying both "linen" and "linen blend" would report whichever tag
       -- the heap happened to offer, which is a test that passes by coin
       -- toss (this project has shipped four of those).
-      select distinct on (item_id) item_id, priority, tag_name
+      select distinct on (item_id) item_id, priority, tag_name, tag_description
       from matched
       order by item_id, priority, lower(tag_name), tag_name, tag_id
     )
@@ -223,7 +241,8 @@ export async function searchItems(
       ${summary.category} as category,
       ${summary.colour} as colour,
       best.priority as priority,
-      best.tag_name as tag_name
+      best.tag_name as tag_name,
+      best.tag_description as tag_description
     from best
     join ${items} on ${items.id} = best.item_id
     -- Scoped by owner as well as by id, per CLAUDE.md's one-boundary rule:
@@ -250,7 +269,16 @@ export async function searchItems(
       matchedOn:
         field === "name"
           ? { field }
-          : { field, tagName: row.tag_name ?? "" },
+          : field === "tag"
+            ? { field, tagName: row.tag_name ?? "" }
+            : {
+                field,
+                tagName: row.tag_name ?? "",
+                // Non-null for every row this branch produced — the `like`
+                // was on it — so the fallback is a statement that the type
+                // is honest rather than a case that happens.
+                description: row.tag_description ?? "",
+              },
     };
   });
 }

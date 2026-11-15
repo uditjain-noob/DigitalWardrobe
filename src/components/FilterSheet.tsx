@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import type { FilterVocabulary } from "../features/query/filter-params";
 import { useFilters } from "../hooks/useFilters";
@@ -44,12 +44,25 @@ import styles from "./filters.module.css";
  * (Colour, Pattern, General). Their "not tagged" chip is still the answer to
  * FR-7.5's question — what have I not described yet — and it is the one
  * filter that is *most* useful on an empty dimension.
+ *
+ * ## The bar takes passengers
+ *
+ * §2.4 describes one bar carrying the filter button "in every wardrobe
+ * state", and Task 14 put two more controls in it — the search entry point
+ * and the sort sheet. They arrive as `children` rather than being imported
+ * here, because this component owns the bar and not its contents: the
+ * category screen wants a different set, and plan 4's outfit library will
+ * want another. The alternative — this file importing `SortSheet` and a link
+ * to `/search` — makes the filter sheet the place every later screen's
+ * chrome has to be negotiated.
  */
 export type FilterSheetProps = {
   vocabulary: FilterVocabulary;
+  /** Further controls for the same bar, drawn after the filter button. */
+  children?: ReactNode;
 };
 
-export function FilterSheet({ vocabulary }: FilterSheetProps) {
+export function FilterSheet({ vocabulary, children }: FilterSheetProps) {
   const [open, setOpen] = useState(false);
   const {
     filters,
@@ -92,6 +105,7 @@ export function FilterSheet({ vocabulary }: FilterSheetProps) {
             </span>
           )}
         </button>
+        {children}
       </div>
 
       <FilterChips

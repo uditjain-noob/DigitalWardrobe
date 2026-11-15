@@ -130,6 +130,13 @@ function visible(element: HTMLElement): boolean {
   return true;
 }
 
+/** The band headings, in the order the deck drew them. */
+function bandNames(): string[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(`.${wardrobe.bandName}`),
+  ).map((heading) => heading.textContent ?? "");
+}
+
 function asked(path: string): URL {
   const found = requested.find((url) => url.includes(path));
   if (found === undefined) {
@@ -201,6 +208,39 @@ describe("CategoryBands", () => {
     const bands = asked("/api/items/bands");
     expect(bands.pathname).toBe("/api/items/bands");
     expect(bands.searchParams.getAll("tag")).toEqual([LINEN]);
+  });
+
+  it("draws the bands in the order the URL asks for", async () => {
+    // §6's "Category band ordering", written by the Sorting sheet
+    // (`SortSheet`) and read here. Without this the sheet would be writing a
+    // parameter nothing honours — the shape of the two unreachable
+    // capabilities this project has already shipped.
+    //
+    // The payload deliberately arrives in the vocabulary's own order, with
+    // the *largest* band last, so "most pieces first" is a different
+    // sequence from the one handed in rather than the same one by luck.
+    const payload = {
+      bands: [
+        band(SHIRTS, "Shirts", 5, someItems(1)),
+        band(DRESSES, "Dresses", 23, someItems(1)),
+      ],
+    };
+
+    serve(payload);
+    render(<CategoryBands vocabulary={vocabulary()} />);
+    await screen.findByText(/see all 5/i);
+    expect(bandNames()).toEqual(["Shirts", "Dresses"]);
+
+    cleanup();
+    setSearch("bands=count_desc");
+    serve(payload);
+    render(<CategoryBands vocabulary={vocabulary()} />);
+    await screen.findByText(/see all 23/i);
+    expect(bandNames()).toEqual(["Dresses", "Shirts"]);
+
+    // The order is not a filter: it must not re-issue the deck's request
+    // under a different query, which would restart the list behind it.
+    expect(asked("/api/items/bands").searchParams.get("bands")).toBeNull();
   });
 
   it("names the categories it dropped", async () => {

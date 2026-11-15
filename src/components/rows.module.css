@@ -1,0 +1,269 @@
+/*
+ * **The two list-row surfaces: Search and the Archive.**
+ *
+ * One stylesheet rather than two because they are one designed form — §2.3's
+ * "34x44 in list rows", a small chip beside a line of text and a line of
+ * notation — and a second copy of it is how the two screens drift into
+ * looking like different parts of different apps.
+ *
+ * Every value is a token from `base.css` or the generated `tokens.css`;
+ * nothing here invents a colour, a radius or a gutter. A test asserts the
+ * absence of literal colours, so both screens are right in all four palettes
+ * by construction rather than by inspection (NFR-3.7, NFR-8.1).
+ */
+
+.screen {
+  padding: var(--gutter-page);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* The title, with the way back out beside it. */
+.head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 9px;
+}
+
+.back {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  text-decoration: underline;
+  white-space: nowrap;
+  /* NFR-8.2: a text link in a header still has to be tappable. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.quiet {
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+.count {
+  font-size: var(--text-xs);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── the search box ── */
+
+.searchBar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.label {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.box {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-base);
+}
+
+/* ── the rows ── */
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/*
+ * §2.3's list-row chip. The ground is the theme's cutout colour for the
+ * reason the grid's plate gives: plan 3 composites an alpha cutout onto it,
+ * so the ground is a token and never baked into the stored image (FR-4.1,
+ * NFR-3.7).
+ */
+.thumb {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 44px;
+  background: var(--cut);
+  border-radius: var(--radius-swatch);
+  overflow: hidden;
+}
+
+.thumbPhoto {
+  width: 100%;
+  height: 100%;
+  /* `contain`, for the reason the grid gives: cropping the hem off a dress
+     makes the record wrong in the view the user scans. */
+  object-fit: contain;
+}
+
+.thumbBlank {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* Without this a long description stretches the row instead of wrapping. */
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.name {
+  font-size: var(--text-base);
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+/* Why the row is in the result (FR-7.8) — notation, because it is a label
+   about the data rather than part of it. */
+.reason {
+  font-family: var(--face-notation);
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.matched {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+/*
+ * The matched term. A `<mark>` left to the user agent paints black on yellow,
+ * which belongs to no palette here and is unreadable in the two dark ones —
+ * so it takes the accent pair, whose contrast NFR-8.1's standing assertion
+ * already covers.
+ */
+.mark {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-radius: var(--radius-swatch);
+  padding: 0 2px;
+}
+
+/* ── row and screen actions ── */
+
+.rowAction {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 5px;
+}
+
+.action {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-panel);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+/* ── the delete confirmation (FR-8.4) ── */
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.names {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+/* A failure that belongs to one row or one action (NFR-5.8). */
+.failure {
+  font-size: var(--text-xs);
+  color: var(--ink);
+}
+
+.empty {
+  text-align: center;
+  padding: 8px 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.markEmpty {
+  width: 76px;
+  height: 76px;
+  margin: 26px auto 16px;
+  border: 2px dashed var(--line);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+  font-size: 1.7rem;
+  line-height: 1;
+}

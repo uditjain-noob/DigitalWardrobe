@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { CategoryView } from "../../../../../components/CategoryView";
 import { FilterSheet } from "../../../../../components/FilterSheet";
+import { SortSheet } from "../../../../../components/SortSheet";
 import styles from "../../../../../components/wardrobe.module.css";
 import { indexVocabulary } from "../../../../../features/query/filter-params";
 import { filterVocabulary } from "../../../../../features/vocabulary/filter-vocabulary";
@@ -40,7 +41,14 @@ export const metadata: Metadata = {
  *
  * The filter button and the active-filter row are on this screen too (§2.4:
  * "in the bar in every wardrobe state"), over the whole vocabulary — so a
- * filter set carried in from the deck stays visible and removable.
+ * filter set carried in from the deck stays visible and removable. The sort
+ * sheet is in that bar as well, because the grid below honours `sort`
+ * (`countLine` says which order it is in) and without the control the only
+ * way to change the order inside a category would be to leave it.
+ *
+ * **No search entry point here**, deliberately: search is over the whole
+ * wardrobe, and a box on a category screen would read as a search *within*
+ * it. The wardrobe's own bar is one tap away.
  */
 export default async function CategoryPage({
   params,
@@ -61,7 +69,9 @@ export default async function CategoryPage({
 
   return (
     <main className={styles.screen}>
-      <FilterSheet vocabulary={vocabulary} />
+      <FilterSheet vocabulary={vocabulary}>
+        <SortSheet />
+      </FilterSheet>
       <CategoryView tagId={tag.id} name={tag.name} vocabulary={vocabulary} />
     </main>
   );
