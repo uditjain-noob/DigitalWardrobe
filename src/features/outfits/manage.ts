@@ -11,6 +11,7 @@ import {
   tags,
 } from "../../db/schema";
 import { checkOutfitCap } from "../../lib/limits/outfit-caps";
+import { deleteOutfitObjects } from "../../lib/storage";
 import { err, ok, type Result } from "../../shared/result";
 import { isUuid } from "../../shared/uuid";
 import {
@@ -264,9 +265,23 @@ export async function renameOutfit(input: {
  * any test, which is the gap plan 2's `deleteTag` recorded about the same
  * shape: what the suite asserts is the outcome.
  *
- * **Task 4 extends this**, not replaces it: a cover photograph's stored
- * objects are not rows and cannot cascade, so they are removed here once
- * covers exist (plan 4 Task 4, Step 4).
+ * **Task 4 extended this**, as that step said it would: a cover
+ * photograph's stored objects are not rows and cannot cascade, so they are
+ * removed here, after the row is gone. Three things about that delete:
+ *
+ * - **It is the only thing that ever removes them.** Nothing sweeps the
+ *   outfit prefix — `reclaimOrphanedPhotoObjects` is scoped to photo keys by
+ *   shape, which is the structural half of NFR-4.5 (see `coverPrefix`) — so
+ *   without this a photograph of a person outlives the outfit the user
+ *   deleted, indefinitely.
+ * - **It lists the prefix rather than naming the two keys it expects**,
+ *   because `removeCoverPhoto`'s own object delete is best-effort and can
+ *   leave objects behind with the pointer already null.
+ * - **It is best-effort, and the row is deleted first** —
+ *   `deletePhoto`'s direction and its reason: the row is the state every
+ *   screen reads, and a rejection from storage would report failure for a
+ *   deletion that happened. A failing delete here leaves objects nothing
+ *   references and nothing serves (HARDENING; same shape as H27).
  */
 export async function deleteOutfit(input: {
   userId: string;
@@ -281,7 +296,12 @@ export async function deleteOutfit(input: {
     .where(ownedOutfit(input.userId, input.outfitId))
     .returning({ id: outfits.id });
 
-  return row === undefined ? err("not_found") : ok(undefined);
+  if (row === undefined) {
+    return err("not_found");
+  }
+
+  await deleteOutfitObjects(input.userId, input.outfitId).catch(() => {});
+  return ok(undefined);
 }
 
 /** One outfit with everything its own screen draws (FR-11.1). */

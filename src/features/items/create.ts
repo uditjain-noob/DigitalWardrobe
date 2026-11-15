@@ -15,8 +15,12 @@ import { err, ok, type Result } from "../../shared/result";
  * is what every phone and OS means by "15 MB" for a photo. Checked before
  * the decode so that a 100 MB upload costs one length comparison rather
  * than a decoder's attention.
+ *
+ * Exported for plan 4 Task 4's cover upload, which is the same ceiling on the
+ * same kind of request: NFR-3.4 is a limit on *a photograph*, not on a
+ * garment, and a second literal is how one of the two comes to accept 20 MB.
  */
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
 /** A SQLSTATE: five characters, digits and upper-case letters only. */
 const SQLSTATE = /^[0-9A-Z]{5}$/;
