@@ -44,7 +44,10 @@ export const SEARCH_PARAM = "q";
  * what Next's `useSearchParams()` returns (a `ReadonlyURLSearchParams`, whose
  * `set` and `append` throw).
  */
-export type FilterParams = Pick<URLSearchParams, "get" | "getAll">;
+export type FilterParams = Pick<
+  URLSearchParams,
+  "get" | "getAll" | "entries"
+>;
 
 /** A dimension as the filter surfaces receive it, flags included. */
 export type FilterTagType = {
@@ -116,6 +119,18 @@ function unique(values: string[]): string[] {
   return [...new Set(values)];
 }
 
+/**
+ * The next URL: these filters, and **everything else the URL was carrying**.
+ *
+ * The catch-all is the point. The sort and the search term are not filters,
+ * so they survive a clear and travel with every tick — dropping them would
+ * mean ticking a chip silently discarding what the user typed into the search
+ * box. And the same argument covers state this task has not met yet: §2.4
+ * says the Categories/Everything switch "does not reset active filters", and
+ * the converse has to hold too or every chip tap would throw the view away.
+ * A builder that enumerated the parameters it knows about would break that
+ * the day Task 11 adds one.
+ */
 function rebuild(
   params: FilterParams,
   tagIds: string[],
@@ -124,13 +139,10 @@ function rebuild(
   const next = new URLSearchParams();
   for (const id of unique(tagIds)) next.append(TAG_PARAM, id);
   for (const id of unique(typeIds)) next.append(UNTAGGED_PARAM, id);
-  // The sort and the search term are not filters: they survive a clear, and
-  // they travel with every filter change. Dropping them here would mean a
-  // tick silently discarding what the user typed into the search box.
-  const sort = params.get(SORT_PARAM);
-  if (sort !== null && sort !== "") next.set(SORT_PARAM, sort);
-  const search = params.get(SEARCH_PARAM);
-  if (search !== null && search.trim() !== "") next.set(SEARCH_PARAM, search);
+  for (const [key, value] of params.entries()) {
+    if (key === TAG_PARAM || key === UNTAGGED_PARAM) continue;
+    next.append(key, value);
+  }
   return next;
 }
 
@@ -146,11 +158,18 @@ function rebuild(
  * it.
  */
 export function filterQueryOf(params: FilterParams): string {
-  return rebuild(
-    params,
-    params.getAll(TAG_PARAM),
-    params.getAll(UNTAGGED_PARAM),
-  ).toString();
+  const out = new URLSearchParams();
+  for (const id of unique(params.getAll(TAG_PARAM))) {
+    out.append(TAG_PARAM, id);
+  }
+  for (const id of unique(params.getAll(UNTAGGED_PARAM))) {
+    out.append(UNTAGGED_PARAM, id);
+  }
+  const sort = params.get(SORT_PARAM);
+  if (sort !== null && sort !== "") out.set(SORT_PARAM, sort);
+  const search = params.get(SEARCH_PARAM);
+  if (search !== null && search.trim() !== "") out.set(SEARCH_PARAM, search);
+  return out.toString();
 }
 
 /** Whether the URL is asking for anything to be filtered at all. */

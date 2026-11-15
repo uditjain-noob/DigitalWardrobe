@@ -324,6 +324,23 @@ describe("FilterSheet", () => {
     expect(after.get("sort")).toBe("name_asc");
   });
 
+  it("leaves the rest of the URL alone", async () => {
+    // §2.4: the Categories/Everything switch "does not reset active filters",
+    // and the converse has to hold or every chip tap would throw the view
+    // away. Task 11 is what adds that parameter; a builder that enumerated
+    // the ones it knows about would break on the day it arrives.
+    setSearch("view=categories&q=linen");
+    render(<FilterSheet vocabulary={vocabulary()} />);
+    await openSheet();
+
+    fireEvent.click(screen.getByRole("button", { name: /^linen$/i }));
+    expect(currentUrl().searchParams.get("view")).toBe("categories");
+    expect(currentUrl().searchParams.get("q")).toBe("linen");
+
+    fireEvent.click(screen.getByRole("button", { name: /clear all/i }));
+    expect(currentUrl().searchParams.get("view")).toBe("categories");
+  });
+
   it("renders active filters as removable chips with one clear", async () => {
     // FR-7.6. Visible without opening the sheet, because a filter you cannot
     // see is a wardrobe that looks wrong.
