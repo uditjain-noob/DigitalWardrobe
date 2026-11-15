@@ -10,6 +10,20 @@ const nextConfig: NextConfig = {
   // changes nothing about production; it only stops the local app from
   // misrepresenting itself while someone is looking at it on a phone.
   devIndicators: false,
+
+  // **A build can be sent somewhere other than `.next`, so it does not have to
+  // destroy a running dev server.**
+  //
+  // `next build` wipes `.next/static/development/*` from under
+  // `next dev --turbopack`, after which the dev server serves 500s on every
+  // route until it is restarted. Every task in these plans runs a build during
+  // verification, so three separate agents each independently invented a
+  // workaround for it — two throwaway git worktrees and one temporary edit of
+  // this very line. That is a missing knob, not three mistakes.
+  //
+  // Unset, this is exactly `.next` and nothing changes. `npm run build:verify`
+  // sets it, and also reverts the `tsconfig.json` rewrite the build performs.
+  distDir: process.env.BUILD_DIST_DIR ?? ".next",
 };
 
 export default nextConfig;

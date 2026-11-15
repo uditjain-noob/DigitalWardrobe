@@ -60,7 +60,7 @@ built by any plan.
 | Plan order | **1 → 2 → 4 → 3**, at the user's direction. AI autofill (plan 3) is last: it is the most impressive part and the least useful until there is a wardrobe to autofill. **Consequence the user accepted knowingly:** Swatch Deck's defining device — a chip that is a field of the garment's own colour with the garment cut out of it — needs plan 3's background removal, so the look that chose the direction arrives last |
 | Next | see the ledger's last `Task <N>: complete` line — that is the truth, not this table |
 | Milestone | 1 reached (local). Milestone 2 is the Oracle box: deploy, caps, account deletion |
-| Parked | [HARDENING.md](HARDENING.md) — 33 open, 5 closed, each with the measurement that found it. None blocks local use |
+| Parked | [HARDENING.md](HARDENING.md) — 32 open, 6 closed, each with the measurement that found it. None blocks local use |
 | Suite | **602 tests, 49 files.** `npm test`; `TEST_SUFFIX=_b npm test` for a parallel run |
 | Phone | `npm run use-lan-ip` rewrites `.env`'s two browser-facing URLs after a DHCP change, then restart. Both `APP_URL` and `S3_ENDPOINT` end up in URLs **the browser** fetches, so neither may say `localhost` or a stale address |
 | Running it | `npm run dev:all` — the app **and** the photo worker; with only the web process up, every upload sits on "Processing" forever |
@@ -154,8 +154,11 @@ service.
   serves **500s on every route** — including routes the task never touched — until it is
   restarted. Every task in these plans runs `next build` during verification, so this has
   happened repeatedly and was misdiagnosed more than once as two dev servers fighting over
-  one `.next`. If you must build while a dev server is up, build to an isolated `distDir`, or
-  restart `npm run dev:all` afterwards and say that you did.
+  one `.next`. **Use `npm run build:verify`** — it builds into `.next-verify`, leaves `.next`
+  alone, and also reverts the `tsconfig.json` rewrite the build performs (the half everyone
+  forgets, which then points at a directory that no longer exists). Verified: a full
+  production build with the dev server up, and the dev server still answering afterwards.
+  It exists because three separate agents each independently invented their own workaround.
 
 - **Parallel test runs need `TEST_SUFFIX`.** `TEST_SUFFIX=_b npm test` gives a run its own
   database *and* its own bucket. Both halves matter: two runs sharing a bucket but holding

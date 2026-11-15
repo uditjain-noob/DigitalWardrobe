@@ -8,6 +8,8 @@
 
 # next.js
 /.next/
+# `npm run build:verify` — a build that leaves a running dev server alone.
+/.next-verify/
 /out/
 
 # production
