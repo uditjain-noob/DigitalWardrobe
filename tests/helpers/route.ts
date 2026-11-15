@@ -59,9 +59,10 @@ export function routePost(
 }
 
 /**
- * The same, for a handler reached by a method other than GET or POST and
- * carrying a JSON body or no body at all — plan 2 Task 8's
- * `PATCH`/`DELETE /api/items/[itemId]/photos/[photoId]`.
+ * The same, for a handler carrying a JSON body or no body at all — plan 2
+ * Task 8's `PATCH`/`DELETE /api/items/[itemId]/photos/[photoId]`, and Task
+ * 13's vocabulary routes, which is where `POST` joined the list: those take
+ * JSON rather than `routePost`'s `multipart/form-data`.
  *
  * `body` is stringified here rather than taken as a string so a test cannot
  * accidentally send a body the handler's `request.json()` would reject for a
@@ -72,7 +73,7 @@ export function routePost(
 export function routeJson(
   url: string,
   options: {
-    method: "PATCH" | "DELETE" | "PUT";
+    method: "POST" | "PATCH" | "DELETE" | "PUT";
     body?: unknown;
     sessionToken?: string;
   },

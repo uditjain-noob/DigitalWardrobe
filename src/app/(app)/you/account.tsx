@@ -56,6 +56,31 @@ export function AccountScreen({
       </section>
 
       <section className={styles.band}>
+        {/*
+          The vocabulary screens' only way in, and the reason this section
+          exists at all.
+
+          The bottom tabs are Wardrobe, Add and You (UI design §2.4), and
+          vocabulary is not one of them — rightly, since it is upkeep rather
+          than a destination. But the project has already shipped one
+          unreachable feature: `/add` existed for sixteen tasks reachable only
+          from the *empty* wardrobe, so a wardrobe with anything in it had no
+          way to the capture screen, and the user found it by using the app. A
+          screen with no link to it is not built.
+        */}
+        <h2>Your tags</h2>
+        <p className={styles.quiet}>
+          Every dimension you describe clothes along, the tags inside them, and
+          what each one means in your own words.
+        </p>
+        <p>
+          <Link className={styles.link} href="/vocabulary">
+            Browse your vocabulary
+          </Link>
+        </p>
+      </section>
+
+      <section className={styles.band}>
         <h2>Signing out</h2>
         {/*
           Said accurately rather than impressively: `revokeSession` deletes

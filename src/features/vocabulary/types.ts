@@ -58,3 +58,32 @@ export type Tag = {
 
 /** Who put a tag on a piece (FR-5.14). */
 export type ItemTagSource = "user" | "auto";
+
+/**
+ * What a dimension declares about itself when nobody has said otherwise —
+ * used by the vocabulary screen's form and by `POST /api/vocabulary/types`,
+ * which is a quick create from the filter sheet that may send a name alone.
+ *
+ * It lives here, next to the rules themselves, because two copies of this
+ * table are how a dimension created from the sheet comes to behave unlike one
+ * created from its own screen. Each value is a requirement rather than a
+ * preference:
+ *
+ * - `multiValue: true` — a dimension somebody invents for themselves is more
+ *   often Season or Fit than Category, and a one-value default makes
+ *   `addItemTag` refuse the second tag they add.
+ * - `appliesToItems: true`, `appliesToOutfits: false` — FR-5.8 exists to keep
+ *   a garment dimension out of outfit tagging, so outfits are opt in.
+ * - `autofillSuggest: true` — FR-5.9's caution is about *inventing*
+ *   vocabulary, not about proposing values the user has already defined.
+ * - `autofillInvent: false` — FR-6.5. Without this, autofill into a free-form
+ *   dimension sprawls the vocabulary the user is trying to keep tidy, and it
+ *   does it quietly.
+ */
+export const DEFAULT_TAG_TYPE_RULES: TagTypeRules = {
+  multiValue: true,
+  appliesToItems: true,
+  appliesToOutfits: false,
+  autofillSuggest: true,
+  autofillInvent: false,
+};

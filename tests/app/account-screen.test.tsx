@@ -86,6 +86,20 @@ describe("AccountScreen", () => {
     ).toBe("/privacy");
   });
 
+  it("reaches the vocabulary screens from inside the app", () => {
+    /*
+     * Plan 2 Task 13 builds `/vocabulary`, and the bottom tabs are Wardrobe,
+     * Add and You — so without a link here the four vocabulary screens exist
+     * and nothing in the app points at them. That is the same failure `/add`
+     * had for sixteen tasks (reachable only from the *empty* wardrobe), which
+     * the user found by using the app rather than by reading the code.
+     */
+    render(<AccountScreen email="udit@example.com" verified />);
+    expect(
+      screen.getByRole("link", { name: /vocabulary/i }).getAttribute("href"),
+    ).toBe("/vocabulary");
+  });
+
   it("never renders the email address into a URL", () => {
     // NFR-4.5 / the privacy rule: an address is not query-string material.
     render(<AccountScreen email="udit@example.com" verified={false} />);
